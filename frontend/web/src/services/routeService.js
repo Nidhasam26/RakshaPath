@@ -1,5 +1,9 @@
 import { DEMO_HUBS, DEMO_CORRIDORS } from '../data/routeData'
 import { HAZARD_STATUS } from '../data/hazardData'
+import { apiClient } from './apiClient'
+import { USE_MOCK } from '../config/apiConfig'
+
+const ROUTE_CACHE = new Map()
 
 /**
  * Haversine distance formula between two lat/lng pairs in kilometers.
@@ -141,7 +145,96 @@ export const routeService = {
   },
 
   /**
-   * Generates 3 alternative mock routes for the given origin and destination,
+   * Fetches real route calculation from FastAPI backend POST /route.
+   */
+  async fetchBackendRoutes(originText, destinationText) {
+    if (USE_MOCK) return null
+
+    const originHub = this.findHubByName(originText) || {
+      coords: [12.9345, 77.6245],
+      name: originText,
+    }
+    const destHub = this.findHubByName(destinationText) || {
+      coords: [12.9719, 77.6412],
+      name: destinationText,
+    }
+
+    const payload = {
+      origin: { lat: originHub.coords[0], lng: originHub.coords[1], name: originHub.name },
+      destination: { lat: destHub.coords[0], lng: destHub.coords[1], name: destHub.name },
+      alternatives: true,
+    }
+
+    try {
+      const res = await apiClient.post('/route', payload)
+      if (res?.routes && Array.isArray(res.routes) && res.routes.length > 0) {
+        const types = ['recommended', 'direct', 'alternative']
+        const tags = ['Recommended (Safer)', 'Direct Path', 'Alternative Bypass']
+        const colors = ['#64e2ba', '#ffc66d', '#4facfe']
+
+        const mapped = res.routes.map((r, idx) => {
+          const type = types[idx] || 'alternative'
+          const waypoints = (r.geometry?.coordinates || []).map(([lng, lat]) => [lat, lng])
+          const distanceKm = Number(((r.distance_meters || 5000) / 1000).toFixed(1))
+          const durationMins = Math.round((r.duration_seconds || 600) / 60)
+          const safetyScore = Math.min(96, Math.max(18, Math.round((r.safety_score || 7.0) * 10)))
+
+          let ratingLabel = 'Good Safety (Estimate)'
+          let toneColor = 'var(--lime, #c6f36a)'
+          if (safetyScore >= 85) {
+            ratingLabel = 'Optimal Safety (Estimate)'
+            toneColor = 'var(--mint, #64e2ba)'
+          } else if (safetyScore >= 70) {
+            ratingLabel = 'Good Safety (Estimate)'
+            toneColor = 'var(--lime, #c6f36a)'
+          } else if (safetyScore >= 50) {
+            ratingLabel = 'Moderate Risk (Estimate)'
+            toneColor = 'var(--amber, #ffc66d)'
+          } else {
+            ratingLabel = 'High Risk (Estimate)'
+            toneColor = 'var(--coral, #ff6b6b)'
+          }
+
+          const factors = (r.score_factors || []).map((f) => ({
+            type: f.includes('-') ? 'negative' : 'positive',
+            impact: f.match(/[+-]\d+/)?.[0] || '0',
+            text: f,
+          }))
+
+          return {
+            id: r.id || `route-${idx + 1}`,
+            name: `${type.charAt(0).toUpperCase() + type.slice(1)} Route (Backend ORS)`,
+            tag: tags[idx] || 'Alternative',
+            type,
+            color: colors[idx] || '#64e2ba',
+            isPredefined: false,
+            calculationType: 'openrouteservice',
+            distanceKm,
+            durationMins,
+            waypoints: waypoints.length > 0 ? waypoints : [[originHub.coords[0], originHub.coords[1]], [destHub.coords[0], destHub.coords[1]]],
+            origin: originHub,
+            destination: destHub,
+            safetyScore,
+            ratingLabel,
+            toneColor,
+            scoreFactors: factors,
+            nearbyHazards: r.hazards_along_route || [],
+            summary: (r.score_reasons && r.score_reasons.join('. ')) || 'Live routing calculated with real-time hazard evaluation.',
+          }
+        })
+
+        const cacheKey = `${originText.trim().toLowerCase()}->${destinationText.trim().toLowerCase()}`
+        ROUTE_CACHE.set(cacheKey, mapped)
+        return mapped
+      }
+    } catch (e) {
+      console.warn('Backend route calculation fallback to corridor:', e)
+    }
+    return null
+  },
+
+  /**
+   * Generates 3 alternative routes for the given origin and destination,
    * calculating distances, durations, nearby hazards, and transparent safety scores.
    */
   generateRouteAlternatives(originText, destinationText, hazards = []) {
@@ -153,6 +246,15 @@ export const routeService = {
     }
     if (originTrimmed.toLowerCase() === destTrimmed.toLowerCase()) {
       throw new Error('Route calculation unavailable: Starting point and destination cannot be the same.')
+    }
+
+    const cacheKey = `${originTrimmed.toLowerCase()}->${destTrimmed.toLowerCase()}`
+    if (!USE_MOCK) {
+      if (ROUTE_CACHE.has(cacheKey)) {
+        return ROUTE_CACHE.get(cacheKey)
+      }
+      // Eagerly trigger background fetch
+      this.fetchBackendRoutes(originTrimmed, destTrimmed).catch(() => {})
     }
 
     // Match or resolve coordinates

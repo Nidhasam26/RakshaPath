@@ -4,6 +4,7 @@ from fastapi import APIRouter, Depends, HTTPException, status
 from sqlalchemy.orm import Session
 from sqlalchemy import or_
 
+from app.core.config import settings
 from app.core.deps import get_db, get_current_user
 from app.core.security import (
     hash_password,
@@ -72,12 +73,19 @@ def register(
             )
 
     hashed_pw = hash_password(payload.password)
+
+    # Security: Ignore role field from public registration. Always default to "user".
+    # Only grant "admin" if the registered email is explicitly listed in ADMIN_EMAILS.
+    user_role = "user"
+    if payload.email and payload.email.lower() in [e.lower() for e in settings.ADMIN_EMAILS]:
+        user_role = "admin"
+
     user = User(
         name=payload.name,
         email=payload.email,
         phone=payload.phone,
         password_hash=hashed_pw,
-        role=payload.role or "user",
+        role=user_role,
     )
     db.add(user)
     db.commit()

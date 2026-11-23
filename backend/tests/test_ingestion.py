@@ -6,7 +6,7 @@ import pytest
 from fastapi.testclient import TestClient
 
 from app.main import app
-from app.api.endpoints.hazards import get_db
+from app.core.deps import get_db
 from app.connectors.tomtom import TomTomConnector
 from app.connectors.open_meteo import OpenMeteoConnector
 from app.connectors.sample_seed import SampleSeedConnector
@@ -153,7 +153,7 @@ def test_mocked_api_endpoints():
             assert data[0]["source"] == "tomtom"
             assert data[0]["status"] == "success"
     finally:
-        app.dependency_overrides.clear()
+        app.dependency_overrides.pop(get_db, None)
 
 
 def test_mocked_deduplication_and_persistence():
@@ -197,15 +197,10 @@ def test_mocked_hazard_expiry_and_archival():
     service = HazardIngestionService()
     mock_db = MagicMock()
 
-    exp_haz = MagicMock()
-    exp_haz.id = "mock-exp-1"
-    exp_haz.archived_at = None
-
-    mock_db.query.return_value.filter.return_value.all.return_value = [exp_haz]
+    mock_db.query.return_value.filter.return_value.update.return_value = 1
 
     archived_count = service.archive_expired_hazards(mock_db)
     assert archived_count == 1
-    assert exp_haz.archived_at is not None
     mock_db.commit.assert_called()
 
 
@@ -228,10 +223,13 @@ def test_mocked_ingestion_failure_drill():
 
 def test_spatial_deduplication_and_persistence(db):
     """Verify spatial deduplication merges duplicate reports within 50m of same type in live PostGIS."""
+    import uuid
+    from app.models.hazard import Hazard
     service = HazardIngestionService()
 
-    test_id_1 = "haz-dedup-test-1"
-    test_id_2 = "haz-dedup-test-2"
+    suffix = uuid.uuid4().hex[:6]
+    test_id_1 = f"haz-dedup-test-1-{suffix}"
+    test_id_2 = f"haz-dedup-test-2-{suffix}"
 
     h1 = HazardCreate(
         id=test_id_1,
@@ -258,24 +256,30 @@ def test_spatial_deduplication_and_persistence(db):
         expires_at=datetime.now(timezone.utc) + timedelta(hours=4),
     )
 
-    service.deduplicate_and_persist(db, [h1])
-    active = service.get_active_hazards(db, hazard_type="water_logging")
-    matching = [x for x in active if x.id == test_id_1]
-    assert len(matching) == 1
-    assert matching[0].severity == 2
+    try:
+        service.deduplicate_and_persist(db, [h1])
+        active = service.get_active_hazards(db, hazard_type="water_logging")
+        matching = [x for x in active if x.id == test_id_1]
+        assert len(matching) == 1
+        assert matching[0].severity == 2
 
-    service.deduplicate_and_persist(db, [h2])
-    active_after = service.get_active_hazards(db, hazard_type="water_logging")
-    merged = [x for x in active_after if x.id == test_id_1]
-    assert len(merged) == 1
-    assert merged[0].severity == 3
-    assert merged[0].confidence == 0.95
+        service.deduplicate_and_persist(db, [h2])
+        active_after = service.get_active_hazards(db, hazard_type="water_logging")
+        merged = [x for x in active_after if x.id == test_id_1]
+        assert len(merged) == 1
+        assert merged[0].severity == 3
+        assert merged[0].confidence == 0.95
+    finally:
+        db.query(Hazard).filter(Hazard.id.in_([test_id_1, test_id_2])).delete(synchronize_session=False)
+        db.commit()
 
 
 def test_hazard_expiry_and_archival(db):
     """Verify expired hazards are flagged as archived."""
+    import uuid
+    from app.models.hazard import Hazard
     service = HazardIngestionService()
-    expired_id = "haz-expired-test"
+    expired_id = f"haz-expired-test-{uuid.uuid4().hex[:6]}"
 
     h_exp = HazardCreate(
         id=expired_id,
@@ -289,12 +293,16 @@ def test_hazard_expiry_and_archival(db):
         expires_at=datetime.now(timezone.utc) - timedelta(minutes=10),
     )
 
-    service.deduplicate_and_persist(db, [h_exp])
-    archived_count = service.archive_expired_hazards(db)
-    assert archived_count >= 1
+    try:
+        service.deduplicate_and_persist(db, [h_exp])
+        archived_count = service.archive_expired_hazards(db)
+        assert archived_count >= 1
 
-    active = service.get_active_hazards(db)
-    assert not any(h.id == expired_id for h in active)
+        active = service.get_active_hazards(db)
+        assert not any(h.id == expired_id for h in active)
+    finally:
+        db.query(Hazard).filter(Hazard.id == expired_id).delete(synchronize_session=False)
+        db.commit()
 
 
 def test_ingestion_failure_drill(db):

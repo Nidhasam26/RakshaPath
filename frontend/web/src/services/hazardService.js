@@ -1,4 +1,6 @@
 import storageService from './storageService'
+import { apiClient } from './apiClient'
+import { USE_MOCK } from '../config/apiConfig'
 import {
   initialSeedHazards,
   HAZARD_CATEGORIES,
@@ -14,7 +16,82 @@ export function getStatusOverridesKey() {
   return 'rakshapath:global:hazard_status_overrides'
 }
 
+export const REMOTE_HAZARDS_KEY = 'rakshapath:remote_hazards'
+
+function mapBackendHazard(h) {
+  let lat = 12.9716
+  let lng = 77.5946
+  if (h.geometry && h.geometry.type === 'Point' && Array.isArray(h.geometry.coordinates)) {
+    lng = Number(h.geometry.coordinates[0])
+    lat = Number(h.geometry.coordinates[1])
+  } else if (h.geometry && h.geometry.type === 'Polygon' && Array.isArray(h.geometry.coordinates) && h.geometry.coordinates.length > 0) {
+    const ring = h.geometry.coordinates[0]
+    if (ring && ring.length > 0) {
+      lng = Number(ring[0][0])
+      lat = Number(ring[0][1])
+    }
+  }
+
+  const severityMap = { 1: 'Low', 2: 'Medium', 3: 'High', 4: 'Critical' }
+  const rawSev = h.severity || 2
+  const severity = typeof rawSev === 'number' ? (severityMap[rawSev] || 'Medium') : rawSev
+
+  const category = (h.type || 'Hazard')
+    .replace(/_/g, ' ')
+    .replace(/\b\w/g, (l) => l.toUpperCase())
+
+  const title = h.description || `${category} reported on route`
+
+  return {
+    id: String(h.id),
+    title,
+    category,
+    severity,
+    position: [lat, lng],
+    locationName: `${lat.toFixed(4)}° N, ${lng.toFixed(4)}° E`,
+    description: h.description || '',
+    reportedAt: h.created_at || new Date().toISOString(),
+    expiresAt: h.expires_at || null,
+    status: HAZARD_STATUS.ACTIVE,
+    radiusMeters: 300,
+    source: h.source || 'TomTom / Weather Ingestion',
+    userId: 'system',
+    isDemo: false,
+  }
+}
+
 export const hazardService = {
+  /**
+   * Fetches active hazards from FastAPI backend and caches them locally.
+   */
+  async fetchRemoteHazards() {
+    if (USE_MOCK) return []
+    try {
+      const res = await apiClient.get('/hazards?active_only=true')
+      if (Array.isArray(res)) {
+        const mapped = res.map(mapBackendHazard)
+        storageService.set(REMOTE_HAZARDS_KEY, mapped)
+        return mapped
+      }
+    } catch (e) {
+      console.warn('Unable to load live backend hazards:', e)
+    }
+    return storageService.get(REMOTE_HAZARDS_KEY, [])
+  },
+
+  /**
+   * Gets cached remote backend hazards.
+   */
+  getRemoteHazards() {
+    const list = storageService.get(REMOTE_HAZARDS_KEY, null)
+    if (Array.isArray(list) && list.length > 0) {
+      return list
+    }
+    // Eagerly trigger background fetch
+    this.fetchRemoteHazards().catch(() => {})
+    return this.getSeedHazards()
+  },
+
   /**
    * Returns default seeded hazards with status dynamically updated for expiration.
    */
@@ -70,12 +147,12 @@ export const hazardService = {
   },
 
   /**
-   * Combines seeded hazards and user-submitted hazards for the given account.
+   * Combines base hazards and user-submitted hazards for the given account.
    */
   getAllHazards(userId) {
-    const seeds = this.getSeedHazards()
+    const baseHazards = USE_MOCK ? this.getSeedHazards() : this.getRemoteHazards()
     const userHazards = this.getUserHazards(userId)
-    return [...userHazards, ...seeds]
+    return [...userHazards, ...baseHazards]
   },
 
   /**

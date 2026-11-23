@@ -5,6 +5,9 @@ import {
 import AuthContext from './authContext.js'
 import { hashPassword, generateSalt, verifyPassword } from '../utils/crypto'
 import { migrateLegacyDataForUser } from '../hooks/useUserStorage'
+import authService from '../services/authService'
+import { USE_MOCK } from '../config/apiConfig'
+import apiClient from '../services/apiClient'
 
 const SESSION_KEY = 'rakshapath_demo_session'
 const USERS_KEY = 'rakshapath_demo_users'
@@ -50,8 +53,30 @@ export function AuthProvider({ children }) {
     }
   }, [user])
 
+  // Subscribe to 401 unauthorized session expiry
+  useEffect(() => {
+    const unsubscribe = apiClient.onUnauthorized(() => {
+      authService.clearSession()
+      setUser(null)
+    })
+    return () => unsubscribe()
+  }, [])
+
   // Register a new demo account.
   const register = async ({ name, email, password, role }) => {
+    if (!USE_MOCK) {
+      try {
+        const res = await authService.register({ name, email, password, role })
+        if (res.success && res.user) {
+          migrateLegacyDataForUser(res.user.id)
+          setUser(res.user)
+          return { success: true, user: res.user }
+        }
+      } catch (err) {
+        return { success: false, message: err.message || 'Registration failed.' }
+      }
+    }
+
     const normalizedEmail = email.trim().toLowerCase()
 
     const existingUser = users.find(
@@ -116,6 +141,19 @@ export function AuthProvider({ children }) {
 
   // Validate demo login credentials.
   const login = async ({ email, password }) => {
+    if (!USE_MOCK) {
+      try {
+        const res = await authService.login({ email, password })
+        if (res.success && res.user) {
+          migrateLegacyDataForUser(res.user.id)
+          setUser(res.user)
+          return { success: true, user: res.user }
+        }
+      } catch (err) {
+        return { success: false, message: err.message || 'Invalid email or password.' }
+      }
+    }
+
     const normalizedEmail = email.trim().toLowerCase()
 
     const existingUser = users.find(
@@ -191,11 +229,23 @@ export function AuthProvider({ children }) {
 
   // End the current demo session.
   const logout = () => {
+    authService.clearSession()
     setUser(null)
   }
 
-  const updateProfile = ({ name, email }) => {
+  const updateProfile = async ({ name, email }) => {
     if (!user) return
+    if (!USE_MOCK) {
+      try {
+        const res = await authService.updateMe({ name, email })
+        if (res.success && res.user) {
+          setUser(res.user)
+          return { success: true, user: res.user }
+        }
+      } catch (err) {
+        return { success: false, message: err.message || 'Failed to update profile.' }
+      }
+    }
     const normalizedEmail = email.trim().toLowerCase()
     const normalizedName = name.trim()
     const duplicate = users.some((account) => account.email === normalizedEmail && account.id !== user.id)

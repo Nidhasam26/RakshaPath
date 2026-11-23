@@ -28,8 +28,8 @@ def test_idempotent_seed_hazards(db):
     count_2 = seed_hazards(db)
     assert count_2 == 5
 
-    total_hazards = db.query(Hazard).count()
-    assert total_hazards == 5
+    sample_hazards_count = db.query(Hazard).filter(Hazard.id.like("haz-sample-%")).count()
+    assert sample_hazards_count == 5
 
     # Check that demo operator was also created
     op = db.query(Operator).filter(Operator.email == "operator@rakshapath.gov.in").first()

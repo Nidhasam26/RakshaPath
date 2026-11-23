@@ -48,4 +48,5 @@ class IngestSummaryResponse(BaseModel):
     sources_processed: List[str]
     hazards_ingested: int
     hazards_archived: int
+    counts: Optional[Dict[str, Dict[str, Any]]] = None
     logs: List[Dict[str, Any]]

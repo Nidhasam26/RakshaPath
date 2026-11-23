@@ -2,7 +2,7 @@ from typing import List, Optional
 from fastapi import APIRouter, Depends, Query, HTTPException, status
 from sqlalchemy.orm import Session
 
-from app.db.session import SessionLocal
+from app.core.deps import get_db
 from app.services.hazard_service import hazard_service
 from app.schemas.hazard import (
     HazardResponse,
@@ -12,19 +12,11 @@ from app.schemas.hazard import (
 
 router = APIRouter(prefix="/hazards", tags=["Hazards"])
 
-
-def get_db():
-    db = SessionLocal()
-    try:
-        yield db
-    finally:
-        db.close()
-
 @router.get("", response_model=List[HazardResponse], status_code=status.HTTP_200_OK)
-
 def get_hazards(
     bbox: Optional[str] = Query(None, description="Bounding box filter in format: min_lon,min_lat,max_lon,max_lat"),
     type: Optional[str] = Query(None, description="Filter by hazard type (e.g., water_logging, flood, accident)"),
+    severity: Optional[int] = Query(None, ge=1, le=4, description="Exact severity level (1-4)"),
     min_severity: Optional[int] = Query(None, ge=1, le=4, description="Minimum severity level (1-4)"),
     db: Session = Depends(get_db),
 ):
@@ -34,7 +26,23 @@ def get_hazards(
         bbox=bbox,
         hazard_type=type,
         min_severity=min_severity,
+        severity=severity,
     )
+
+
+@router.get("/{hazard_id}", response_model=HazardResponse, status_code=status.HTTP_200_OK)
+def get_hazard(
+    hazard_id: str,
+    db: Session = Depends(get_db),
+):
+    """Retrieve details of a single hazard by ID."""
+    hazard = hazard_service.get_hazard_by_id(db=db, hazard_id=hazard_id)
+    if not hazard:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="Hazard not found",
+        )
+    return hazard
 
 
 @router.post("/ingest", response_model=IngestSummaryResponse, status_code=status.HTTP_200_OK)

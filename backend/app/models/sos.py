@@ -36,7 +36,7 @@ class NotificationSent(Base):
 
     id = Column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
     trip_id = Column(UUID(as_uuid=True), ForeignKey("trips.id", ondelete="CASCADE"), nullable=False, index=True)
-    hazard_id = Column(String(64), ForeignKey("hazards.id", ondelete="CASCADE"), nullable=False, index=True)
+    hazard_id = Column(String(128), ForeignKey("hazards.id", ondelete="CASCADE"), nullable=False, index=True)
     channel = Column(String(32), default="push", nullable=False)
     sent_at = Column(DateTime, default=datetime.utcnow, nullable=False)
     delivered = Column(Boolean, default=False, nullable=False)

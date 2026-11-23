@@ -10,7 +10,7 @@ from app.db.session import Base
 class Hazard(Base):
     __tablename__ = "hazards"
 
-    id = Column(String(64), primary_key=True)  # supports deterministic string IDs (e.g. haz-sample-001) or UUIDs
+    id = Column(String(128), primary_key=True)  # supports TomTom, Open-Meteo, deterministic string IDs or UUIDs
     type = Column(String(64), nullable=False, index=True)
     geometry = Column(Geometry(geometry_type="GEOMETRY", srid=4326, spatial_index=True), nullable=False)
     severity = Column(Integer, nullable=False)

@@ -1,3 +1,5 @@
+import asyncio
+import os
 from contextlib import asynccontextmanager
 import logging
 from typing import Any, Dict
@@ -12,6 +14,12 @@ from app.core.config import settings
 from app.db.session import engine
 from app.api.endpoints.hazards import router as hazards_router
 from app.api.endpoints.auth import router as auth_router
+from app.api.endpoints.admin import router as admin_router
+from app.api.endpoints.contacts import router as contacts_router
+from app.api.endpoints.route import router as route_router
+from app.api.endpoints.trips import router as trips_router
+from app.api.endpoints.shared import router as shared_router
+from app.api.endpoints.notifications import router as notifications_router
 
 logging.basicConfig(level=settings.LOG_LEVEL)
 logger = logging.getLogger(__name__)
@@ -21,7 +29,21 @@ logger = logging.getLogger(__name__)
 async def lifespan(app: FastAPI):
     from app.db.init_db import init_db
     init_db()
+
+    # Launch background hazard ingestion (startup fetch + periodic schedule)
+    ingestion_task = None
+    if os.getenv("TESTING", "").lower() not in ("1", "true", "yes"):
+        from app.services.hazard_service import run_scheduled_ingestion
+        ingestion_task = asyncio.create_task(run_scheduled_ingestion())
+
     yield
+
+    if ingestion_task:
+        ingestion_task.cancel()
+        try:
+            await ingestion_task
+        except asyncio.CancelledError:
+            pass
 
 
 app = FastAPI(
@@ -41,7 +63,13 @@ app.add_middleware(
 )
 
 app.include_router(auth_router)
+app.include_router(contacts_router)
 app.include_router(hazards_router)
+app.include_router(route_router)
+app.include_router(trips_router)
+app.include_router(shared_router)
+app.include_router(notifications_router)
+app.include_router(admin_router)
 
 
 
