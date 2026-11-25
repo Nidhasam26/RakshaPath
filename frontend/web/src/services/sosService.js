@@ -2,11 +2,16 @@ import storageService from './storageService'
 import { POLICE_ALERTS_KEY } from './mockApi'
 import { demoPoliceAlerts } from '../data/demoData'
 import { notificationService, NOTIFICATION_TYPES } from './notificationService'
+import { USE_MOCK } from '../config/apiConfig'
+import { apiRequest } from './apiClient'
 
 export const SOS_STATUS = {
   PREPARED: 'Prepared',
   QUEUED: 'Queued',
   SENT: 'Sent (simulated)',
+  DELIVERY_CONFIRMED: 'Delivery Confirmed',
+  FAILED: 'Failed',
+  CANCELLED: 'Cancelled',
 }
 
 export function getUserSosHistoryKey(userId) {
@@ -38,7 +43,82 @@ export const sosService = {
     }
 
     storageService.set(key, updated)
+
+    // When live backend is enabled, send real SOS alert to FastAPI
+    if (!USE_MOCK && (item.status === SOS_STATUS.QUEUED || item.status === SOS_STATUS.PREPARED)) {
+      this.triggerRemoteSos({
+        lat: item.location?.latitude,
+        lng: item.location?.longitude,
+        note: item.location?.coordsText || item.detail || 'Emergency SOS',
+      }).then((remoteAlert) => {
+        if (remoteAlert) {
+          const fresh = this.getHistory(userId)
+          const idx = fresh.findIndex((h) => h.id === item.id)
+          if (idx >= 0) {
+            fresh[idx] = {
+              ...fresh[idx],
+              remoteId: remoteAlert.id,
+              policeIncidentNumber: remoteAlert.police_incident_number,
+              backendStatus: remoteAlert.status,
+              failureReason: remoteAlert.failure_reason,
+            }
+            storageService.set(key, fresh)
+          }
+        }
+      }).catch((err) => {
+        console.warn('Could not dispatch real SOS to backend:', err)
+      })
+    }
+
     return updated
+  },
+
+  /**
+   * Triggers real backend SOS alert via POST /sos.
+   */
+  async triggerRemoteSos({ lat, lng, note, channel = 'online' } = {}) {
+    try {
+      const res = await apiRequest('/sos', {
+        method: 'POST',
+        body: {
+          lat: typeof lat === 'number' ? lat : null,
+          lng: typeof lng === 'number' ? lng : null,
+          note: note || 'Emergency distress trigger',
+          channel,
+        },
+      })
+      return res
+    } catch (err) {
+      console.error('Remote SOS trigger error:', err)
+      throw err
+    }
+  },
+
+  /**
+   * Cancels real backend SOS alert via POST /sos/{id}/cancel.
+   */
+  async cancelRemoteSos(sosId, reason = 'Cancelled by user') {
+    try {
+      return await apiRequest(`/sos/${sosId}/cancel`, {
+        method: 'POST',
+        body: { reason },
+      })
+    } catch (err) {
+      console.error('Remote SOS cancel error:', err)
+      throw err
+    }
+  },
+
+  /**
+   * Fetches real user SOS history from GET /sos.
+   */
+  async fetchRemoteHistory() {
+    try {
+      return await apiRequest('/sos')
+    } catch (err) {
+      console.warn('Could not fetch remote SOS history:', err)
+      return []
+    }
   },
 
   clearHistory(userId) {

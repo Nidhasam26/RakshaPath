@@ -20,6 +20,9 @@ from app.api.endpoints.route import router as route_router
 from app.api.endpoints.trips import router as trips_router
 from app.api.endpoints.shared import router as shared_router
 from app.api.endpoints.notifications import router as notifications_router
+from app.api.endpoints.sos import router as sos_router
+from app.api.endpoints.police import router as police_router
+from app.api.endpoints.places import router as places_router
 
 logging.basicConfig(level=settings.LOG_LEVEL)
 logger = logging.getLogger(__name__)
@@ -69,6 +72,9 @@ app.include_router(route_router)
 app.include_router(trips_router)
 app.include_router(shared_router)
 app.include_router(notifications_router)
+app.include_router(sos_router)
+app.include_router(police_router)
+app.include_router(places_router)
 app.include_router(admin_router)
 
 

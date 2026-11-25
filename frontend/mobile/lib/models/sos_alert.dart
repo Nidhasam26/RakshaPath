@@ -9,10 +9,12 @@ class SosAlert {
   final String? locationName;
   final DateTime createdAt;
   final String channel; // 'online' or 'sms'
-  final String status; // 'new', 'acknowledged', 'closed'
+  final String status; // 'prepared', 'queued', 'sent', 'delivery_confirmed', 'failed', 'cancelled', 'new', 'acknowledged', 'closed'
   final String? acknowledgedBy;
   final DateTime? closedAt;
   final String? note;
+  final String? failureReason;
+  final String? policeIncidentNumber;
 
   const SosAlert({
     required this.id,
@@ -26,5 +28,7 @@ class SosAlert {
     this.acknowledgedBy,
     this.closedAt,
     this.note,
+    this.failureReason,
+    this.policeIncidentNumber,
   });
 }

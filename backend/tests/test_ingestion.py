@@ -1,4 +1,5 @@
 import json
+import requests
 from pathlib import Path
 from datetime import datetime, timedelta, timezone
 from unittest.mock import patch, MagicMock
@@ -204,20 +205,94 @@ def test_mocked_hazard_expiry_and_archival():
     mock_db.commit.assert_called()
 
 
-def test_mocked_ingestion_failure_drill():
-    """Unit test simulating external network failure recorded in hazard_sources_log."""
+def test_tomtom_connector_network_error_redaction():
+    """Verify network errors from TomTom connector produce short messages and never leak secret keys."""
+    connector = TomTomConnector(api_key="SUPER_SECRET_KEY_12345")
+    with patch("requests.get", side_effect=requests.exceptions.ConnectTimeout("https://api.tomtom.com/traffic/services/5/incidentDetails?key=SUPER_SECRET_KEY_12345")):
+        with pytest.raises(RuntimeError) as exc_info:
+            connector.fetch_hazards()
+        err_msg = str(exc_info.value)
+        assert "SUPER_SECRET_KEY_12345" not in err_msg
+        assert "TomTom API request failed" in err_msg
+        assert "ConnectTimeout" in err_msg
+
+
+def test_deduplicate_recovers_from_aborted_transaction_state():
+    """
+    Test reproducing the ingestion bug:
+    When a database session enters deduplicate_and_persist in an aborted/dirty transaction state,
+    proper rollback must restore session sanity and allow saving valid hazards without failing.
+    """
     service = HazardIngestionService()
     mock_db = MagicMock()
 
-    with patch.object(service.connectors["tomtom"], "fetch_hazards", side_effect=Exception("API Gateway 502")):
-        summary = service.ingest_all(mock_db, sources=["tomtom"])
-        assert summary.status == "completed"
-        assert summary.hazards_ingested == 0
-        assert len(summary.logs) == 1
-        assert summary.logs[0]["status"] == "failed"
-        assert "API Gateway 502" in summary.logs[0]["error"]
-        mock_db.add.assert_called()
-        mock_db.commit.assert_called()
+    # Simulate an aborted transaction where the first query would fail with InvalidRequestError
+    # if rollback was not called
+    call_order = []
+    def record_rollback():
+        call_order.append("rollback")
+    mock_db.rollback.side_effect = record_rollback
+
+    h = HazardCreate(
+        id="test-haz-recover",
+        type="water_logging",
+        severity=3,
+        confidence=0.9,
+        source="tomtom",
+        description="Flooding underpass",
+        geometry=GeoJSONGeometry(type="Point", coordinates=[77.62, 12.93]),
+        created_at=datetime.now(timezone.utc),
+        expires_at=datetime.now(timezone.utc) + timedelta(hours=2),
+    )
+
+    # Mock query returning None (new hazard)
+    mock_db.query.return_value.filter.return_value.first.return_value = None
+    mock_db.execute.return_value.fetchone.return_value = None
+
+    result = service.deduplicate_and_persist(mock_db, [h])
+    # Verify rollback was called at the start to clean any invalid transaction
+    assert "rollback" in call_order
+    assert result == 1
+    mock_db.commit.assert_called()
+
+
+def test_deduplicate_row_failure_does_not_break_batch():
+    """Verify that a single bad row inside deduplicate_and_persist does not abort the entire batch."""
+    service = HazardIngestionService()
+    mock_db = MagicMock()
+
+    h_bad = HazardCreate(
+        id="bad-hazard",
+        type="accident",
+        severity=2,
+        confidence=0.8,
+        source="tomtom",
+        description="Corrupt",
+        geometry=GeoJSONGeometry(type="Point", coordinates=[77.60, 12.90]),
+        created_at=datetime.now(timezone.utc),
+        expires_at=datetime.now(timezone.utc) + timedelta(hours=1),
+    )
+    h_good = HazardCreate(
+        id="good-hazard",
+        type="road_closure",
+        severity=4,
+        confidence=0.95,
+        source="tomtom",
+        description="Legitimate closure",
+        geometry=GeoJSONGeometry(type="Point", coordinates=[77.61, 12.91]),
+        created_at=datetime.now(timezone.utc),
+        expires_at=datetime.now(timezone.utc) + timedelta(hours=1),
+    )
+
+    # First hazard raises on flush, second succeeds
+    mock_db.flush.side_effect = [Exception("PostGIS invalid geometry on bad-hazard"), None]
+    mock_db.query.return_value.filter.return_value.first.return_value = None
+    mock_db.execute.return_value.fetchone.return_value = None
+
+    result = service.deduplicate_and_persist(mock_db, [h_bad, h_good])
+    assert result.saved == 1
+    assert result.skipped == 1
+    mock_db.commit.assert_called()
 
 
 

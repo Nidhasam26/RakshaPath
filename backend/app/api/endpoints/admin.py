@@ -28,5 +28,6 @@ def admin_trigger_ingest(
     Returns counts per source (fetched, saved, status, error).
     """
     sources = [source] if source else None
-    summary = hazard_service.ingest_all(db=db, bbox=bbox, sources=sources)
+    # Use a fresh session per run so long-running ingestion runs never reuse or pollute the request session
+    summary = hazard_service.ingest_all(db=None, bbox=bbox, sources=sources)
     return summary

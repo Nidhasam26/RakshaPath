@@ -533,6 +533,198 @@ API keys (such as `TOMTOM_API_KEY`, `OPENROUTESERVICE_API_KEY`), tokens, and cre
 
 ---
 
+## Emergency SOS (`/sos`)
+
+### 1. Trigger SOS Alert
+`POST /sos`
+
+**Headers:**
+`Authorization: Bearer <access_token>`
+
+**Request Body:**
+```json
+{
+  "lat": 12.9716,
+  "lng": 77.5946,
+  "note": "Immediate assistance required",
+  "channel": "online"
+}
+```
+*Note: If `lat` and `lng` are omitted, the backend automatically uses the user's active trip's last known location. Automatically creates a linked Police Incident and dispatches SMS alerts to all configured emergency contacts. If Twilio keys are not configured, status stays `queued` with `"failure_reason": "Twilio is not configured; SMS dispatch queued"`. Failed attempts are placed in `sos_retry_queue`.*
+
+**Response (201 Created):**
+```json
+{
+  "id": "e4b3c8f1-8201-49b8-a764-a957864f1dc0",
+  "user_id": "c1387d7b-967f-43fb-bd51-7871b933d325",
+  "trip_id": "8bbbb9a9-3d02-4ec4-9dfb-b54199fcbdf7",
+  "lat": 12.9716,
+  "lng": 77.5946,
+  "channel": "online",
+  "status": "sent",
+  "failure_reason": null,
+  "twilio_message_sid": "SM9a8b7c6d5e4f3a2b1c",
+  "contacts_notified_count": 2,
+  "created_at": "2026-11-24T18:15:00Z",
+  "cancelled_at": null,
+  "closed_at": null,
+  "note": "Immediate assistance required",
+  "police_incident_id": "f5a2b3c4-d5e6-4f7a-8b9c-0d1e2f3a4b5c",
+  "police_incident_number": "POL-SOS-20261124-A1B2C3"
+}
+```
+
+### 2. Cancel SOS Alert
+`POST /sos/{id}/cancel`
+
+**Headers:**
+`Authorization: Bearer <access_token>`
+
+**Request Body (Optional):**
+```json
+{
+  "reason": "Accidental false alarm"
+}
+```
+*Marks alert as `cancelled`, records `cancelled_at`, and resolves the linked police incident.*
+
+### 3. SOS History & Detail
+- `GET /sos`: Returns logged-in user's SOS alert history, newest first.
+- `GET /sos/{id}`: Returns details of a specific SOS alert.
+
+### 4. Twilio Status Callback
+`POST /sos/twilio-callback`
+
+*Accepts Twilio webhook status updates (JSON or URL-encoded form): updates alert status honestly to `sent`, `delivery_confirmed`, or `failed` based on `MessageStatus`.*
+
+---
+
+## Police Dashboard (`/police`, `/ws/police`)
+
+All `/police` REST endpoints and `/ws/police` WebSocket connections are role-protected (require `role: "operator"` or `role: "admin"`).
+
+### 1. List Incidents
+`GET /police/incidents?status=new|acknowledged|dispatched|resolved&severity=low|medium|high|critical&limit=50&offset=0`
+
+**Headers:**
+`Authorization: Bearer <operator_token>`
+
+**Response (200 OK):**
+```json
+[
+  {
+    "id": "f5a2b3c4-d5e6-4f7a-8b9c-0d1e2f3a4b5c",
+    "sos_id": "e4b3c8f1-8201-49b8-a764-a957864f1dc0",
+    "user_id": "c1387d7b-967f-43fb-bd51-7871b933d325",
+    "trip_id": "8bbbb9a9-3d02-4ec4-9dfb-b54199fcbdf7",
+    "incident_number": "POL-SOS-20261124-A1B2C3",
+    "lat": 12.9716,
+    "lng": 77.5946,
+    "severity": "critical",
+    "status": "new",
+    "description": "EMERGENCY SOS: User Aarav Patel triggered panic distress alert...",
+    "simulated": true,
+    "dispatched_unit": null,
+    "dispatched_at": null,
+    "resolved_at": null,
+    "created_at": "2026-11-24T18:15:00Z",
+    "updated_at": "2026-11-24T18:15:00Z"
+  }
+]
+```
+*Note: All incidents currently include `"simulated": true` as no real police dispatch integration is configured.*
+
+### 2. Incident Detail
+`GET /police/incidents/{id}`
+
+### 3. Update Incident Status
+`PATCH /police/incidents/{id}/status`
+
+**Request Body:**
+```json
+{
+  "status": "dispatched",
+  "dispatched_unit": "PCR-Unit-4"
+}
+```
+*Transitions: `new` &rarr; `acknowledged` &rarr; `dispatched` (sets `dispatched_at`) &rarr; `resolved` (sets `resolved_at`). State changes are broadcast live to all connected WebSocket operators.*
+
+### 4. Police Dispatch Analytics
+`GET /police/analytics`
+
+**Response (200 OK):**
+```json
+{
+  "total_incidents": 24,
+  "active_incidents": 5,
+  "resolved_incidents": 19,
+  "by_severity": { "low": 2, "medium": 6, "high": 9, "critical": 7 },
+  "by_status": { "new": 2, "acknowledged": 1, "dispatched": 2, "resolved": 19 },
+  "average_response_time_minutes": 6.8
+}
+```
+
+### 5. Police WebSocket Stream
+`WebSocket /ws/police?token=<operator_token>`
+
+Pushes live JSON events for new incidents and status updates:
+- `{"event": "incident_created", "data": { ... }}`
+- `{"event": "incident_updated", "data": { ... }}`
+
+Send `"ping"` to receive `"pong"`. Connections lacking an `operator` or `admin` token are closed immediately with WebSocket code `1008` (Policy Violation).
+
+---
+
+## Nearby Safe Places (`/places`)
+
+### 1. Discover Nearby Places
+`GET /places/nearby?lat=12.9716&lng=77.5946&type=hospital|police|pharmacy&radius=3000`
+
+Uses OpenStreetMap Overpass API to discover nearby verified safe places:
+- `lat`, `lng`: Required location coordinates.
+- `type`: Amenity category (`hospital`, `police`, or `pharmacy`).
+- `radius`: Proximity distance in meters (100 to 10000, default 3000).
+
+**Caching:** Responses are cached for 1 hour in Redis (if configured) or in-memory.  
+**Honesty rule:** Places are marked `"is_open": true` ONLY if the source explicitly confirms 24/7 or active open hours; otherwise `"is_open": null` (unverified). Returns HTTP 503 if the OpenStreetMap Overpass service is temporarily unreachable.
+
+**Response (200 OK):**
+```json
+{
+  "places": [
+    {
+      "id": "osm-node-1001",
+      "name": "Apollo City Hospital",
+      "type": "hospital",
+      "lat": 12.9720,
+      "lng": 77.5950,
+      "distance_meters": 61.2,
+      "address": "MG Road, Bengaluru",
+      "phone": "+918012345678",
+      "opening_hours": "24/7",
+      "is_open": true
+    },
+    {
+      "id": "osm-way-2002",
+      "name": "KIMS Medical Care",
+      "type": "hospital",
+      "lat": 12.9780,
+      "lng": 77.6000,
+      "distance_meters": 920.4,
+      "address": "Residency Road",
+      "phone": null,
+      "opening_hours": "Mo-Fr 08:00-20:00",
+      "is_open": null
+    }
+  ],
+  "count": 2,
+  "source": "openstreetmap_overpass",
+  "cached": false
+}
+```
+
+---
+
 ## Admin Endpoints & Utilities (`/admin`)
 
 ### 1. Trigger Immediate Hazard Ingestion

@@ -126,4 +126,97 @@ describe('Web API Client & Mappers Unit Tests', () => {
       expect(h.status).toBe('Active')
     })
   })
+
+  describe('SOS & Police Dashboard Mappers', () => {
+    it('dispatches remote SOS and records honest backend status', async () => {
+      const { sosService } = await import('../services/sosService')
+      globalThis.fetch = vi.fn().mockResolvedValue({
+        ok: true,
+        status: 201,
+        json: async () => ({
+          id: 'sos-uuid-1',
+          user_id: 'user-uuid-1',
+          lat: 12.9716,
+          lng: 77.5946,
+          status: 'queued',
+          failure_reason: 'Twilio is not configured; SMS dispatch queued',
+          police_incident_number: 'POL-SOS-20261125-999',
+          contacts_notified_count: 0,
+          created_at: '2026-11-25T00:00:00Z',
+        }),
+      })
+
+      const alert = await sosService.triggerRemoteSos({ lat: 12.9716, lng: 77.5946 })
+      expect(alert.id).toBe('sos-uuid-1')
+      expect(alert.status).toBe('queued')
+      expect(alert.failure_reason).toContain('Twilio is not configured')
+      expect(alert.police_incident_number).toBe('POL-SOS-20261125-999')
+    })
+
+    it('maps police incidents with simulated flag and status conversion', async () => {
+      const { policeService } = await import('../services/policeService')
+      globalThis.fetch = vi.fn().mockResolvedValue({
+        ok: true,
+        status: 200,
+        json: async () => [
+          {
+            id: 'pol-inc-1',
+            incident_number: 'POL-SOS-100',
+            lat: 12.9345,
+            lng: 77.6245,
+            severity: 'critical',
+            status: 'dispatched',
+            description: 'SOS trigger panic alert',
+            simulated: true,
+            dispatched_unit: 'PCR-Van-01',
+            created_at: '2026-11-25T00:10:00Z',
+          },
+        ],
+      })
+
+      const alerts = await policeService.fetchIncidents()
+      expect(alerts).toHaveLength(1)
+      const a = alerts[0]
+      expect(a.id).toBe('pol-inc-1')
+      expect(a.name).toBe('Incident POL-SOS-100')
+      expect(a.status).toBe('In Progress') // 'dispatched' -> 'In Progress'
+      expect(a.severity).toBe('Critical')
+      expect(a.isSimulatedSos).toBe(true)
+      expect(a.coords).toEqual([12.9345, 77.6245])
+    })
+  })
+
+  describe('Nearby Places Mappers', () => {
+    it('maps OpenStreetMap places and respects honest open status', async () => {
+      const { safePlacesService } = await import('../services/safePlacesService')
+      globalThis.fetch = vi.fn().mockResolvedValue({
+        ok: true,
+        status: 200,
+        json: async () => ({
+          places: [
+            {
+              id: 'osm-1',
+              name: 'Apollo Hospital',
+              type: 'hospital',
+              lat: 12.972,
+              lng: 77.595,
+              distance_meters: 500,
+              address: 'MG Road',
+              phone: '112',
+              opening_hours: '24/7',
+              is_open: true,
+            },
+          ],
+        }),
+      })
+
+      const places = await safePlacesService.fetchNearbySafePlaces({ lat: 12.9716, lng: 77.5946 })
+      const hospital = places.find((p) => p.id === 'osm-1')
+      expect(hospital).toBeDefined()
+      expect(hospital.name).toBe('Apollo Hospital')
+      expect(hospital.category).toBe('Hospital')
+      expect(hospital.open24Hours).toBe(true)
+      expect(hospital.coordinates).toEqual([12.972, 77.595])
+    })
+  })
 })

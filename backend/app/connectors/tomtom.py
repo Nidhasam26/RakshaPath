@@ -77,9 +77,14 @@ class TomTomConnector(BaseHazardConnector):
             data = response.json()
             return self.parse_incidents_response(data)
         except requests.exceptions.RequestException as e:
-            safe_err = redact_secrets(str(e), extra_secrets=self.api_key)
-            logger.error(f"TomTom API request failed: {safe_err}")
-            raise RuntimeError(f"TomTom API request failed: {safe_err}") from None
+            status_code = getattr(getattr(e, "response", None), "status_code", None)
+            err_type = type(e).__name__
+            if status_code:
+                short_msg = f"TomTom API request failed: HTTP {status_code} ({err_type})"
+            else:
+                short_msg = f"TomTom API request failed: {err_type}"
+            logger.error(short_msg)
+            raise RuntimeError(short_msg) from None
 
     def parse_incidents_response(self, data: Dict[str, Any]) -> List[HazardCreate]:
         """Parses TomTom API response payload into normalized HazardCreate objects."""

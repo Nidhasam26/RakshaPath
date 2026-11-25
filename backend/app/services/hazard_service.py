@@ -77,6 +77,12 @@ class HazardIngestionService:
         skipped_count = 0
         proximity_meters = settings.HAZARD_DEDUPLICATION_DISTANCE_METERS
 
+        # Ensure session is clean and not stuck in an aborted transaction
+        try:
+            db.rollback()
+        except Exception:
+            pass
+
         for h in hazards:
             try:
                 geom_obj = shape(h.geometry.model_dump())
