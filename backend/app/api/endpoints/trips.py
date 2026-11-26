@@ -1,11 +1,13 @@
 import uuid
 from typing import List, Optional
-from fastapi import APIRouter, Depends, HTTPException, Query, status
+from datetime import datetime, timezone
+from fastapi import APIRouter, Depends, HTTPException, Query, status, WebSocket, WebSocketDisconnect
 from sqlalchemy.orm import Session
 from geoalchemy2.shape import to_shape
 from shapely.geometry import mapping
 
 from app.core.deps import get_db, get_current_user
+from app.core.security import decode_access_token
 from app.models.user import User
 from app.schemas.hazard import GeoJSONGeometry
 from app.schemas.trip import (
@@ -17,6 +19,7 @@ from app.schemas.trip import (
     TripShareResponse,
 )
 from app.services.trip_service import trip_service
+from app.services.websocket_manager import ws_manager
 
 router = APIRouter(prefix="/trips", tags=["Trips"])
 

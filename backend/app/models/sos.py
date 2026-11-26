@@ -26,6 +26,7 @@ class SOSAlert(Base):
     failure_reason = Column(String(255), nullable=True)
     twilio_message_sid = Column(String(64), nullable=True, index=True)
     contacts_notified_count = Column(Integer, default=0, nullable=False)
+    idempotency_key = Column(String(64), nullable=True, index=True)
 
     __table_args__ = (
         CheckConstraint("channel IN ('online', 'sms')", name="check_sos_channel"),

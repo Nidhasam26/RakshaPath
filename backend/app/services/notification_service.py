@@ -8,6 +8,7 @@ from sqlalchemy.orm import Session
 from app.core.config import settings
 from app.models.notification import Notification, NotificationPreference
 from app.models.user import User
+from app.services.websocket_manager import ws_manager
 
 logger = logging.getLogger(__name__)
 
@@ -70,6 +71,22 @@ class NotificationService:
         db.add(notif)
         db.commit()
         db.refresh(notif)
+
+        # Real-time WebSocket delivery to user channel
+        ws_manager.broadcast_sync(
+            channel="user",
+            target_id=user_id,
+            event="notification_created",
+            data={
+                "id": str(notif.id),
+                "title": notif.title,
+                "message": notif.message,
+                "type": notif.type,
+                "trip_id": str(trip_id) if trip_id else None,
+                "is_read": notif.is_read,
+                "created_at": notif.created_at.isoformat(),
+            },
+        )
 
         # Push notification attempt
         push_status = "skipped"

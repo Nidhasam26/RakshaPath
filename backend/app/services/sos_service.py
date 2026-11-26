@@ -12,6 +12,7 @@ from app.models.user import User, Contact
 from app.models.trip import Trip
 from app.models.police import PoliceIncident
 from app.schemas.sos import SOSCreate, SOSResponse
+from app.services.websocket_manager import ws_manager
 
 logger = logging.getLogger(__name__)
 
@@ -36,6 +37,20 @@ class SOSService:
         5. Logs failures into SOSRetryQueue.
         """
         now_utc = datetime.now(timezone.utc)
+
+        # 0. Check idempotency key to prevent duplicate SOS submissions
+        if sos_in.idempotency_key:
+            existing_sos = (
+                db.query(SOSAlert)
+                .filter(
+                    SOSAlert.user_id == user.id,
+                    SOSAlert.idempotency_key == sos_in.idempotency_key,
+                )
+                .first()
+            )
+            if existing_sos:
+                logger.info(f"Idempotent SOS request matched: returning existing alert {existing_sos.id}")
+                return existing_sos
 
         # 1. Check for active trip
         active_trip = (
@@ -66,6 +81,7 @@ class SOSService:
             channel=sos_in.channel or "online",
             status="prepared",
             note=sos_in.note,
+            idempotency_key=sos_in.idempotency_key,
             created_at=now_utc,
             contacts_notified_count=0,
         )
@@ -96,23 +112,23 @@ class SOSService:
         db.add(incident)
         db.flush()
 
-        # Notify police WebSocket operators live
-        from app.services.police_ws import police_ws_manager
-        police_ws_manager.broadcast_sync({
-            "event": "incident_created",
-            "data": {
-                "id": str(incident.id),
-                "sos_id": str(sos.id),
-                "incident_number": incident.incident_number,
-                "lat": incident.lat,
-                "lng": incident.lng,
-                "severity": incident.severity,
-                "status": incident.status,
-                "description": incident.description,
-                "simulated": incident.simulated,
-                "created_at": incident.created_at.isoformat(),
-            },
-        })
+        # Notify police, user, and family channels in real time
+        incident_event_data = {
+            "id": str(incident.id),
+            "sos_id": str(sos.id),
+            "incident_number": incident.incident_number,
+            "lat": incident.lat,
+            "lng": incident.lng,
+            "severity": incident.severity,
+            "status": incident.status,
+            "description": incident.description,
+            "simulated": incident.simulated,
+            "created_at": incident.created_at.isoformat(),
+        }
+        ws_manager.broadcast_sync(channel="police", target_id=None, event="incident_created", data=incident_event_data)
+        ws_manager.broadcast_sync(channel="user", target_id=user.id, event="sos_created", data={"sos_id": str(sos.id), "status": sos.status, "lat": lat, "lng": lng})
+        if active_trip:
+            ws_manager.broadcast_sync(channel="trip", target_id=active_trip.id, event="sos_alert", data={"sos_id": str(sos.id), "trip_id": str(active_trip.id), "lat": lat, "lng": lng, "note": sos_in.note})
 
         # 4. Notify user's emergency contacts
         contacts = db.query(Contact).filter(Contact.user_id == user.id).all()
@@ -235,6 +251,19 @@ class SOSService:
 
         db.commit()
         db.refresh(sos)
+
+        # Broadcast cancellation in real-time to Police, User, and Family channels
+        cancel_data = {
+            "sos_id": str(sos.id),
+            "status": "cancelled",
+            "cancelled_at": now_utc.isoformat(),
+            "reason": reason,
+        }
+        ws_manager.broadcast_sync(channel="police", target_id=None, event="incident_updated", data={"sos_id": str(sos.id), "status": "resolved", "cancelled": True})
+        ws_manager.broadcast_sync(channel="user", target_id=user_id, event="sos_status_changed", data=cancel_data)
+        if sos.trip_id:
+            ws_manager.broadcast_sync(channel="trip", target_id=sos.trip_id, event="sos_cancelled", data=cancel_data)
+
         return sos
 
     def get_user_sos_history(self, db: Session, user_id: uuid.UUID) -> List[SOSAlert]:

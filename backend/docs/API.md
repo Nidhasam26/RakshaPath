@@ -177,10 +177,11 @@ Manage personal emergency contacts (family members, police stations) scoped to t
 {
   "name": "Koramangala Police Station",
   "phone": "+918022942542",
-  "type": "police"
+  "type": "police",
+  "relationship": "Local Precinct"
 }
 ```
-*`type` must be either `"family"` or `"police"`.*
+*`type` must be either `"family"` or `"police"`. `relationship` (optional) stores granular relationships such as `"Sister"`, `"Doctor"`, `"Friend"`, `"Parent"` without silently converting them.*
 
 **Response (201 Created):** Returns created `ContactResponse`.
 
@@ -539,7 +540,8 @@ API keys (such as `TOMTOM_API_KEY`, `OPENROUTESERVICE_API_KEY`), tokens, and cre
 `POST /sos`
 
 **Headers:**
-`Authorization: Bearer <access_token>`
+`Authorization: Bearer <access_token>`  
+`X-Idempotency-Key: <client_uuid_or_key>` *(optional: prevents duplicate SOS submissions)*
 
 **Request Body:**
 ```json
@@ -547,10 +549,11 @@ API keys (such as `TOMTOM_API_KEY`, `OPENROUTESERVICE_API_KEY`), tokens, and cre
   "lat": 12.9716,
   "lng": 77.5946,
   "note": "Immediate assistance required",
-  "channel": "online"
+  "channel": "online",
+  "idempotency_key": "c7a8b9d0-1234-5678-9abc-def012345678"
 }
 ```
-*Note: If `lat` and `lng` are omitted, the backend automatically uses the user's active trip's last known location. Automatically creates a linked Police Incident and dispatches SMS alerts to all configured emergency contacts. If Twilio keys are not configured, status stays `queued` with `"failure_reason": "Twilio is not configured; SMS dispatch queued"`. Failed attempts are placed in `sos_retry_queue`.*
+*Note: If `lat` and `lng` are omitted, the backend automatically uses the user's active trip's last known location. Duplicate submissions with matching `idempotency_key` return the existing alert without creating duplicate incidents or dispatch queues. Automatically creates a linked Police Incident and dispatches SMS alerts to all configured emergency contacts. If Twilio keys are not configured, status stays `queued` with `"failure_reason": "Twilio is not configured; SMS dispatch queued"`. Failed attempts are placed in `sos_retry_queue`.*
 
 **Response (201 Created):**
 ```json
@@ -565,6 +568,7 @@ API keys (such as `TOMTOM_API_KEY`, `OPENROUTESERVICE_API_KEY`), tokens, and cre
   "failure_reason": null,
   "twilio_message_sid": "SM9a8b7c6d5e4f3a2b1c",
   "contacts_notified_count": 2,
+  "idempotency_key": "c7a8b9d0-1234-5678-9abc-def012345678",
   "created_at": "2026-11-24T18:15:00Z",
   "cancelled_at": null,
   "closed_at": null,

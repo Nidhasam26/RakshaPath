@@ -41,25 +41,27 @@
 |---|---|---|
 | `POST` | `/route` | Calculate driving routes via OpenRouteService, evaluate PostGIS spatial buffer hazards, and return safety scores (0–10) with explanations |
 
-### Trips & Live Tracking (`/trips`, `/shared`)
+### Trips & Live Tracking (`/trips`, `/shared`, `/ws/user`, `/ws/shared`)
 | Method | Path | Purpose |
 |---|---|---|
 | `POST` | `/trips` | Start an active trip with planned route LineString and destination |
-| `POST` | `/trips/{id}/locations` | Stream GPS breadcrumbs, detect route deviation (>200m), missed updates (>180s), and warn of hazards ~5km ahead |
-| `POST` | `/trips/{id}/pause` | Pause an active trip |
-| `POST` | `/trips/{id}/resume` | Resume a paused trip |
-| `POST` | `/trips/{id}/end` | Mark trip as completed |
+| `POST` | `/trips/{id}/locations` | Stream GPS breadcrumbs, detect route deviation (>200m), missed updates (>180s), and warn of hazards ~5km ahead. Handles out-of-order GPS updates gracefully. |
+| `POST` | `/trips/{id}/pause` | Pause an active trip (broadcasts live state change) |
+| `POST` | `/trips/{id}/resume` | Resume a paused trip (broadcasts live state change) |
+| `POST` | `/trips/{id}/end` | Mark trip as completed (broadcasts live state change) |
 | `GET` | `/trips` | View trip history for authenticated user |
 | `GET` | `/trips/{id}` | Retrieve specific trip details |
 | `POST` | `/trips/{id}/share` | Generate private, expiring tracking token (stored as SHA-256 hash in `trip_shares`) |
 | `DELETE` | `/trips/{id}/share` | Revoke active tracking share link |
 | `GET` | `/shared/{token}` | Public tracking endpoint returning non-sensitive live location & progress (no auth required) |
+| `WS` | `/ws/shared/{token}` | Real-time WebSocket channel for Family tracking a shared trip live via sharing token |
+| `WS` | `/ws/user` / `/ws/traveller` | Authenticated real-time WebSocket channel for Travellers receiving live trip alerts, notifications, and SOS updates |
 
 ### Emergency SOS (`/sos`)
 | Method | Path | Purpose |
 |---|---|---|
-| `POST` | `/sos` | Trigger panic SOS alert, link active trip, notify contacts via Twilio, create police incident |
-| `POST` | `/sos/{id}/cancel` | Cancel active SOS alert and resolve linked police incident |
+| `POST` | `/sos` | Trigger panic SOS alert with idempotency key (`X-Idempotency-Key`), link active trip, notify contacts via Twilio, broadcast to Police/Family/Traveller channels |
+| `POST` | `/sos/{id}/cancel` | Cancel active SOS alert, resolve linked police incident, and broadcast cancellation |
 | `GET` | `/sos` | Retrieve user SOS distress history |
 | `GET` | `/sos/{id}` | Get specific SOS alert details |
 | `POST` | `/sos/twilio-callback` | Twilio status webhook updating delivery progress honestly |
@@ -69,9 +71,11 @@
 |---|---|---|
 | `GET` | `/police/incidents` | List incidents filtered by `status` and `severity` (Operator/Admin only) |
 | `GET` | `/police/incidents/{id}` | View detailed incident dossier (Operator/Admin only) |
-| `PATCH` | `/police/incidents/{id}/status` | Update incident status (`new`, `acknowledged`, `dispatched`, `resolved`) |
+| `POST` | `/police/incidents/{id}/acknowledge` | Acknowledge incident with operator name and timestamp |
+| `POST` | `/police/incidents/{id}/assign` | Assign incident to officer/unit and transition status to `in_progress` |
+| `PATCH` | `/police/incidents/{id}/status` | Update incident status (`new`, `acknowledged`, `in_progress`, `dispatched`, `resolved`) |
 | `GET` | `/police/analytics` | View dispatch metrics, severity distributions, and average response times |
-| `WS` | `/ws/police?token={jwt}` | Real-time WebSocket pushing live incident creations and status transitions |
+| `WS` | `/ws/police?token={jwt}` | Real-time WebSocket pushing live incident creations and status transitions with heartbeats and token expiry enforcement |
 
 ### Nearby Safe Places (`/places`)
 | Method | Path | Purpose |
@@ -106,6 +110,7 @@
 | `0005_trip_shares_and_spatial.py` | Created `trip_shares` table (`id`, `trip_id`, `token_hash`, `expires_at`, `is_revoked`, `created_at`) with indexes on `token_hash` and `trip_id`. |
 | `0006_drop_trip_share_token.py` | Dropped duplicate plaintext `share_token` and `share_expires_at` columns from `trips` to enforce that raw tokens are never stored in the database. |
 | `0007_sos_and_police_incidents.py` | Expanded `sos_alerts.status` check constraint (`prepared`, `queued`, `sent`, `delivery_confirmed`, `failed`, `cancelled`), added `failure_reason`, `twilio_message_sid`, `contacts_notified_count`, `cancelled_at`. Created `sos_retry_queue` and `police_incidents` tables. |
+| `0008_phase_c_realtime_and_police.py` | Added `sos_alerts.idempotency_key` with index. Updated `police_incidents.status` constraint to include `in_progress`, added `assigned_officer`, `assigned_at`, `acknowledged_at`, and `acknowledged_by`. Added granular `contacts.relationship`. |
 
 ---
 

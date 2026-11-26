@@ -9,6 +9,7 @@ class SOSCreate(BaseModel):
     lng: Optional[float] = Field(None, ge=-180.0, le=180.0, description="Longitude. If omitted, uses active trip location.")
     note: Optional[str] = Field(None, max_length=500, description="Optional distress note or situation description.")
     channel: str = Field("online", description="Channel of alert ('online' or 'sms').")
+    idempotency_key: Optional[str] = Field(None, max_length=64, description="Optional client-generated key to prevent duplicate submissions.")
 
 
 class SOSCancelRequest(BaseModel):
@@ -32,6 +33,7 @@ class SOSResponse(BaseModel):
     cancelled_at: Optional[datetime] = None
     closed_at: Optional[datetime] = None
     note: Optional[str] = None
+    idempotency_key: Optional[str] = None
     police_incident_id: Optional[uuid.UUID] = None
     police_incident_number: Optional[str] = None
 

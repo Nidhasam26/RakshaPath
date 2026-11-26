@@ -1,6 +1,6 @@
 import uuid
 from typing import List, Optional
-from fastapi import APIRouter, Depends, HTTPException, status, Request, Form
+from fastapi import APIRouter, Depends, HTTPException, status, Request, Form, Header
 from sqlalchemy.orm import Session
 
 from app.core.deps import get_db, get_current_user
@@ -29,6 +29,7 @@ def _map_sos_response(sos, db: Session) -> SOSResponse:
         cancelled_at=sos.cancelled_at,
         closed_at=sos.closed_at,
         note=sos.note,
+        idempotency_key=getattr(sos, "idempotency_key", None),
         police_incident_id=incident.id if incident else None,
         police_incident_number=incident.incident_number if incident else None,
     )
@@ -42,6 +43,7 @@ def _map_sos_response(sos, db: Session) -> SOSResponse:
 )
 def create_sos(
     sos_in: SOSCreate,
+    x_idempotency_key: Optional[str] = Header(None, alias="X-Idempotency-Key"),
     current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ):
@@ -49,9 +51,12 @@ def create_sos(
     Creates an emergency SOS alert:
     - Resolves coordinates (from request body or fallback to active trip).
     - Links to active trip if available.
+    - Prevents duplicate SOS alerts using idempotency key.
     - Creates a police incident.
     - Notifies emergency contacts via Twilio SMS (or queues honestly if unconfigured).
     """
+    if not sos_in.idempotency_key and x_idempotency_key:
+        sos_in.idempotency_key = x_idempotency_key
     sos = sos_service.create_sos(db, user=current_user, sos_in=sos_in)
     return _map_sos_response(sos, db)
 

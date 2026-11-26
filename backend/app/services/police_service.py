@@ -7,7 +7,7 @@ from sqlalchemy import func
 
 from app.models.police import PoliceIncident
 from app.schemas.police import PoliceStatusUpdate, PoliceAnalyticsResponse
-from app.services.police_ws import police_ws_manager
+from app.services.websocket_manager import ws_manager
 
 logger = logging.getLogger(__name__)
 
@@ -41,8 +41,8 @@ class PoliceService:
         status_update: PoliceStatusUpdate,
     ) -> PoliceIncident:
         """
-        Updates status of an incident (new, acknowledged, dispatched, resolved).
-        Broadcasts status update to connected WebSocket operators.
+        Updates status of an incident (new, acknowledged, in_progress, dispatched, resolved).
+        Broadcasts status update to connected WebSocket operators, user channel, and trip share channel.
         """
         incident = db.query(PoliceIncident).filter(PoliceIncident.id == incident_id).first()
         if not incident:
@@ -52,9 +52,19 @@ class PoliceService:
         incident.status = status_update.status
         incident.updated_at = now_utc
 
-        if status_update.status == "dispatched":
-            incident.dispatched_unit = status_update.dispatched_unit or "PCR-Unit-1"
-            incident.dispatched_at = now_utc
+        if status_update.dispatched_unit:
+            incident.dispatched_unit = status_update.dispatched_unit
+        if status_update.assigned_officer:
+            incident.assigned_officer = status_update.assigned_officer
+            if not incident.assigned_at:
+                incident.assigned_at = now_utc
+
+        if status_update.status == "acknowledged":
+            if not incident.acknowledged_at:
+                incident.acknowledged_at = now_utc
+        elif status_update.status in ("in_progress", "dispatched"):
+            if not incident.dispatched_at:
+                incident.dispatched_at = now_utc
         elif status_update.status == "resolved":
             incident.resolved_at = now_utc
 
@@ -62,17 +72,98 @@ class PoliceService:
         db.refresh(incident)
 
         # Broadcast live update
-        police_ws_manager.broadcast_sync({
-            "event": "incident_updated",
-            "data": {
-                "id": str(incident.id),
-                "incident_number": incident.incident_number,
-                "status": incident.status,
-                "dispatched_unit": incident.dispatched_unit,
-                "simulated": incident.simulated,
-                "updated_at": incident.updated_at.isoformat(),
-            },
-        })
+        event_payload = {
+            "id": str(incident.id),
+            "incident_number": incident.incident_number,
+            "status": incident.status,
+            "dispatched_unit": incident.dispatched_unit,
+            "assigned_officer": incident.assigned_officer,
+            "simulated": incident.simulated,
+            "updated_at": incident.updated_at.isoformat(),
+        }
+        ws_manager.broadcast_sync(channel="police", target_id=None, event="incident_updated", data=event_payload)
+        if incident.user_id:
+            ws_manager.broadcast_sync(channel="user", target_id=incident.user_id, event="police_incident_updated", data=event_payload)
+        if incident.trip_id:
+            ws_manager.broadcast_sync(channel="trip", target_id=incident.trip_id, event="police_incident_updated", data=event_payload)
+
+        return incident
+
+    def acknowledge_incident(
+        self,
+        db: Session,
+        incident_id: uuid.UUID,
+        acknowledged_by: Optional[str] = None,
+    ) -> PoliceIncident:
+        """Explicitly acknowledges a police incident."""
+        incident = db.query(PoliceIncident).filter(PoliceIncident.id == incident_id).first()
+        if not incident:
+            raise ValueError("Incident not found.")
+
+        now_utc = datetime.now(timezone.utc)
+        incident.status = "acknowledged"
+        incident.acknowledged_at = now_utc
+        if acknowledged_by:
+            incident.acknowledged_by = acknowledged_by
+        incident.updated_at = now_utc
+
+        db.commit()
+        db.refresh(incident)
+
+        event_payload = {
+            "id": str(incident.id),
+            "incident_number": incident.incident_number,
+            "status": incident.status,
+            "acknowledged_by": incident.acknowledged_by,
+            "acknowledged_at": incident.acknowledged_at.isoformat() if incident.acknowledged_at else None,
+            "simulated": incident.simulated,
+            "updated_at": incident.updated_at.isoformat(),
+        }
+        ws_manager.broadcast_sync(channel="police", target_id=None, event="incident_updated", data=event_payload)
+        if incident.user_id:
+            ws_manager.broadcast_sync(channel="user", target_id=incident.user_id, event="police_incident_updated", data=event_payload)
+        if incident.trip_id:
+            ws_manager.broadcast_sync(channel="trip", target_id=incident.trip_id, event="police_incident_updated", data=event_payload)
+
+        return incident
+
+    def assign_incident(
+        self,
+        db: Session,
+        incident_id: uuid.UUID,
+        assigned_officer: str,
+    ) -> PoliceIncident:
+        """Assigns an incident to an officer/unit and transitions status to in_progress."""
+        incident = db.query(PoliceIncident).filter(PoliceIncident.id == incident_id).first()
+        if not incident:
+            raise ValueError("Incident not found.")
+
+        now_utc = datetime.now(timezone.utc)
+        incident.status = "in_progress"
+        incident.assigned_officer = assigned_officer
+        incident.dispatched_unit = assigned_officer
+        incident.assigned_at = now_utc
+        if not incident.dispatched_at:
+            incident.dispatched_at = now_utc
+        incident.updated_at = now_utc
+
+        db.commit()
+        db.refresh(incident)
+
+        event_payload = {
+            "id": str(incident.id),
+            "incident_number": incident.incident_number,
+            "status": incident.status,
+            "assigned_officer": incident.assigned_officer,
+            "assigned_at": incident.assigned_at.isoformat() if incident.assigned_at else None,
+            "simulated": incident.simulated,
+            "updated_at": incident.updated_at.isoformat(),
+        }
+        ws_manager.broadcast_sync(channel="police", target_id=None, event="incident_updated", data=event_payload)
+        if incident.user_id:
+            ws_manager.broadcast_sync(channel="user", target_id=incident.user_id, event="police_incident_updated", data=event_payload)
+        if incident.trip_id:
+            ws_manager.broadcast_sync(channel="trip", target_id=incident.trip_id, event="police_incident_updated", data=event_payload)
 
         return incident
 

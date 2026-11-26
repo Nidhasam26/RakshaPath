@@ -1,5 +1,6 @@
 import uuid
 import logging
+from datetime import datetime, timezone
 from typing import List, Optional
 from fastapi import APIRouter, Depends, HTTPException, status, Query, WebSocket, WebSocketDisconnect
 from sqlalchemy.orm import Session
@@ -7,10 +8,15 @@ from sqlalchemy.orm import Session
 from app.core.deps import get_db, require_role
 from app.core.security import decode_access_token
 from app.models.user import User
-from app.schemas.police import PoliceIncidentResponse, PoliceStatusUpdate, PoliceAnalyticsResponse
+from app.schemas.police import (
+    PoliceIncidentResponse,
+    PoliceStatusUpdate,
+    PoliceAnalyticsResponse,
+    PoliceAssignRequest,
+    PoliceAcknowledgeRequest,
+)
 from app.services.police_service import police_service
-from app.services.police_ws import police_ws_manager
-from app.db.session import SessionLocal
+from app.services.websocket_manager import ws_manager
 
 logger = logging.getLogger(__name__)
 
@@ -81,6 +87,45 @@ def update_status(
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(e))
 
 
+@router.post(
+    "/police/incidents/{incident_id}/acknowledge",
+    response_model=PoliceIncidentResponse,
+    status_code=status.HTTP_200_OK,
+    summary="Acknowledge a police incident (Operator/Admin only)",
+)
+def acknowledge_incident(
+    incident_id: uuid.UUID,
+    ack_in: Optional[PoliceAcknowledgeRequest] = None,
+    operator: User = Depends(require_role("operator", "admin")),
+    db: Session = Depends(get_db),
+):
+    """Marks incident status as acknowledged with timestamp and operator record."""
+    try:
+        ack_by = (ack_in.acknowledged_by if ack_in and ack_in.acknowledged_by else None) or operator.name or operator.email
+        return police_service.acknowledge_incident(db, incident_id=incident_id, acknowledged_by=ack_by)
+    except ValueError as e:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(e))
+
+
+@router.post(
+    "/police/incidents/{incident_id}/assign",
+    response_model=PoliceIncidentResponse,
+    status_code=status.HTTP_200_OK,
+    summary="Assign police incident to officer/unit (Operator/Admin only)",
+)
+def assign_incident(
+    incident_id: uuid.UUID,
+    assign_in: PoliceAssignRequest,
+    operator: User = Depends(require_role("operator", "admin")),
+    db: Session = Depends(get_db),
+):
+    """Assigns incident to designated officer and advances status to in_progress."""
+    try:
+        return police_service.assign_incident(db, incident_id=incident_id, assigned_officer=assign_in.assigned_officer)
+    except ValueError as e:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(e))
+
+
 @router.get(
     "/police/analytics",
     response_model=PoliceAnalyticsResponse,
@@ -102,12 +147,12 @@ async def police_websocket(
 ):
     """
     Real-time WebSocket endpoint pushing live SOS incidents and status changes to operators.
-    Requires a valid JWT access token for a user with 'operator' or 'admin' role.
+    Requires a valid JWT access token for a user with 'operator', 'admin', or 'police' role.
+    Supports client heartbeats ('ping' -> 'pong') and validates token expiry.
     """
     # 1. Authenticate token (query parameter or Sec-WebSocket-Protocol / Authorization)
     auth_token = token
     if not auth_token:
-        # Check Authorization header if passed
         auth_header = websocket.headers.get("authorization", "")
         if auth_header.startswith("Bearer "):
             auth_token = auth_header.split(" ", 1)[1]
@@ -123,25 +168,42 @@ async def police_websocket(
         await websocket.close(code=status.WS_1008_POLICY_VIOLATION)
         return
 
+    # Check token expiration timestamp
+    exp_ts = payload.get("exp")
+    token_exp = datetime.fromtimestamp(exp_ts, tz=timezone.utc) if exp_ts else None
+    if token_exp and datetime.now(timezone.utc) > token_exp:
+        logger.warning("Police WebSocket connection rejected: token has expired.")
+        await websocket.close(code=status.WS_1008_POLICY_VIOLATION)
+        return
+
     user_id_str = payload.get("sub")
     import app.db.session
     with app.db.session.SessionLocal() as db:
         user = db.query(User).filter(User.id == uuid.UUID(user_id_str)).first()
-        if not user or user.role not in ("operator", "admin"):
+        if not user or user.role not in ("operator", "admin", "police"):
             logger.warning(f"Police WebSocket connection rejected: user {user_id_str} is not an operator or admin.")
             await websocket.close(code=status.WS_1008_POLICY_VIOLATION)
             return
 
-    # 2. Accept and manage connection
-    await police_ws_manager.connect(websocket)
+    # 2. Accept and manage connection via centralized ws_manager
+    await ws_manager.connect_police(websocket, operator_id=user.id, role=user.role, token_exp=token_exp)
     try:
         while True:
-            # Keep socket alive and listen for client pings
+            # Check token expiration on each loop iteration
+            if token_exp and datetime.now(timezone.utc) > token_exp:
+                logger.info(f"Police WebSocket token expired for {user.id}. Terminating connection.")
+                await websocket.close(code=status.WS_1008_POLICY_VIOLATION)
+                break
+
             data = await websocket.receive_text()
-            if data == "ping":
-                await websocket.send_text("pong")
+            if data in ("ping", '{"type":"ping"}', '{"type": "ping"}'):
+                ws_manager.record_heartbeat(websocket)
+                if data == "ping":
+                    await websocket.send_text("pong")
+                else:
+                    await websocket.send_text('{"type":"pong"}')
     except WebSocketDisconnect:
-        police_ws_manager.disconnect(websocket)
+        ws_manager.disconnect(websocket)
     except Exception as e:
         logger.debug(f"Police WebSocket closed with error: {e}")
-        police_ws_manager.disconnect(websocket)
+        ws_manager.disconnect(websocket)

@@ -21,6 +21,7 @@ from app.schemas.trip import (
     SharedTripPublicResponse,
 )
 from app.services.notification_service import notification_service
+from app.services.websocket_manager import ws_manager
 
 logger = logging.getLogger(__name__)
 
@@ -106,25 +107,29 @@ class TripService:
         if record_time.tzinfo is None:
             record_time = record_time.replace(tzinfo=timezone.utc)
 
-        # 1. Check for missed updates (>180s)
+        # 1. Check for missed updates (>180s) or out-of-order timestamps
         missed_notice = None
+        is_out_of_order = False
         prev_seen = trip.last_seen_at
         if prev_seen:
             prev_seen_utc = prev_seen.replace(tzinfo=timezone.utc) if prev_seen.tzinfo is None else prev_seen
-            time_gap = (record_time - prev_seen_utc).total_seconds()
-            if time_gap > 180:
-                missed_notice = f"No location update received for {int(time_gap)} seconds. Status: no update notice (NOT an emergency)."
-                notification_service.create_notification(
-                    db=db,
-                    user_id=user_id,
-                    trip_id=trip_id,
-                    title="No Update Notice",
-                    message=missed_notice,
-                    notif_type="missed_update_notice",
-                    data={"gap_seconds": int(time_gap), "is_emergency": False},
-                )
+            if record_time < prev_seen_utc:
+                is_out_of_order = True
+            else:
+                time_gap = (record_time - prev_seen_utc).total_seconds()
+                if time_gap > 180:
+                    missed_notice = f"No location update received for {int(time_gap)} seconds. Status: no update notice (NOT an emergency)."
+                    notification_service.create_notification(
+                        db=db,
+                        user_id=user_id,
+                        trip_id=trip_id,
+                        title="No Update Notice",
+                        message=missed_notice,
+                        notif_type="missed_update_notice",
+                        data={"gap_seconds": int(time_gap), "is_emergency": False},
+                    )
 
-        # 2. Record breadcrumb location and update trip state
+        # 2. Record breadcrumb location in history
         loc_point_geom = from_shape(Point(lng, lat), srid=4326)
         loc = TripLocation(
             id=uuid.uuid4(),
@@ -137,11 +142,13 @@ class TripService:
         )
         db.add(loc)
 
-        trip.last_lat = lat
-        trip.last_lng = lng
-        trip.last_seen_at = record_time
-        trip.last_known_location = loc_point_geom
-        trip.last_updated_at = record_time
+        # Update active telemetry ONLY if location update is not out-of-order
+        if not is_out_of_order:
+            trip.last_lat = lat
+            trip.last_lng = lng
+            trip.last_seen_at = record_time
+            trip.last_known_location = loc_point_geom
+            trip.last_updated_at = record_time
         db.commit()
 
         # 3. Detect route deviation (>200m)
@@ -228,6 +235,22 @@ class TripService:
             except Exception as e:
                 logger.warning(f"Failed to query hazards ahead for trip {trip_id}: {e}")
 
+        # Real-time multi-channel broadcast (Family shared trip channel and Traveller channel)
+        telemetry_payload = {
+            "trip_id": str(trip_id),
+            "lat": lat,
+            "lng": lng,
+            "speed_mps": speed_mps,
+            "recorded_at": record_time.isoformat(),
+            "is_deviated": is_deviated,
+            "deviation_meters": deviation_meters,
+            "status": trip.status,
+            "is_out_of_order": is_out_of_order,
+            "hazards_ahead_count": len(hazards_ahead),
+        }
+        ws_manager.broadcast_sync(channel="trip", target_id=trip_id, event="location_updated", data=telemetry_payload)
+        ws_manager.broadcast_sync(channel="user", target_id=user_id, event="trip_location_updated", data=telemetry_payload)
+
         return LocationUpdateResponse(
             trip_id=trip_id,
             lat=lat,
@@ -246,6 +269,11 @@ class TripService:
         trip.status = "paused"
         db.commit()
         db.refresh(trip)
+
+        status_payload = {"trip_id": str(trip_id), "status": "paused"}
+        ws_manager.broadcast_sync(channel="trip", target_id=trip_id, event="trip_status_changed", data=status_payload)
+        ws_manager.broadcast_sync(channel="user", target_id=user_id, event="trip_status_changed", data=status_payload)
+
         return trip
 
     def resume_trip(self, db: Session, trip_id: uuid.UUID, user_id: uuid.UUID) -> Trip:
@@ -255,6 +283,11 @@ class TripService:
         trip.status = "active"
         db.commit()
         db.refresh(trip)
+
+        status_payload = {"trip_id": str(trip_id), "status": "active"}
+        ws_manager.broadcast_sync(channel="trip", target_id=trip_id, event="trip_status_changed", data=status_payload)
+        ws_manager.broadcast_sync(channel="user", target_id=user_id, event="trip_status_changed", data=status_payload)
+
         return trip
 
     def end_trip(self, db: Session, trip_id: uuid.UUID, user_id: uuid.UUID) -> Trip:
@@ -265,6 +298,11 @@ class TripService:
         trip.ended_at = datetime.now(timezone.utc)
         db.commit()
         db.refresh(trip)
+
+        status_payload = {"trip_id": str(trip_id), "status": "completed"}
+        ws_manager.broadcast_sync(channel="trip", target_id=trip_id, event="trip_status_changed", data=status_payload)
+        ws_manager.broadcast_sync(channel="user", target_id=user_id, event="trip_status_changed", data=status_payload)
+
         return trip
 
     def get_user_trips(self, db: Session, user_id: uuid.UUID, status: Optional[str] = None) -> List[Trip]:

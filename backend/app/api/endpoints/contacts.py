@@ -38,6 +38,7 @@ def create_contact(
         name=contact_in.name.strip(),
         phone=contact_in.phone.strip(),
         type=contact_in.type,
+        relationship=contact_in.relationship.strip() if contact_in.relationship else None,
     )
     db.add(new_contact)
     db.commit()
@@ -90,6 +91,8 @@ def update_contact(
         contact.phone = contact_in.phone.strip()
     if contact_in.type is not None:
         contact.type = contact_in.type
+    if contact_in.relationship is not None:
+        contact.relationship = contact_in.relationship.strip() if contact_in.relationship else None
 
     db.commit()
     db.refresh(contact)

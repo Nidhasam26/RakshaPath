@@ -23,8 +23,10 @@ from app.api.endpoints.notifications import router as notifications_router
 from app.api.endpoints.sos import router as sos_router
 from app.api.endpoints.police import router as police_router
 from app.api.endpoints.places import router as places_router
+from app.api.endpoints.realtime import router as realtime_router
 
-logging.basicConfig(level=settings.LOG_LEVEL)
+log_level_val = getattr(logging, str(settings.LOG_LEVEL).strip().upper(), logging.INFO)
+logging.basicConfig(level=log_level_val)
 logger = logging.getLogger(__name__)
 
 
@@ -75,6 +77,7 @@ app.include_router(notifications_router)
 app.include_router(sos_router)
 app.include_router(police_router)
 app.include_router(places_router)
+app.include_router(realtime_router)
 app.include_router(admin_router)
 
 

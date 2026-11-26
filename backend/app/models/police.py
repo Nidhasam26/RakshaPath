@@ -23,13 +23,17 @@ class PoliceIncident(Base):
     simulated = Column(Boolean, default=True, nullable=False)
     dispatched_unit = Column(String(128), nullable=True)
     dispatched_at = Column(DateTime, nullable=True)
+    assigned_officer = Column(String(128), nullable=True)
+    assigned_at = Column(DateTime, nullable=True)
+    acknowledged_at = Column(DateTime, nullable=True)
+    acknowledged_by = Column(String(128), nullable=True)
     resolved_at = Column(DateTime, nullable=True)
     created_at = Column(DateTime, default=datetime.utcnow, nullable=False, index=True)
     updated_at = Column(DateTime, default=datetime.utcnow, onupdate=datetime.utcnow, nullable=False)
 
     __table_args__ = (
         CheckConstraint("severity IN ('low', 'medium', 'high', 'critical')", name="check_police_severity"),
-        CheckConstraint("status IN ('new', 'acknowledged', 'dispatched', 'resolved')", name="check_police_status"),
+        CheckConstraint("status IN ('new', 'acknowledged', 'in_progress', 'dispatched', 'resolved')", name="check_police_status"),
     )
 
     sos_alert = relationship("SOSAlert", back_populates="police_incidents")
