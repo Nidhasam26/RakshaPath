@@ -2,6 +2,8 @@ import storageService from './storageService'
 import { routeService } from './routeService'
 import { hazardService } from './hazardService'
 import { notificationService, NOTIFICATION_TYPES } from './notificationService'
+import { apiClient } from './apiClient'
+import { USE_MOCK } from '../config/apiConfig'
 
 export const SHARED_REGISTRY_KEY = 'rakshapath:shared_trip_registry'
 export const LEGACY_SHARED_REGISTRY_KEY = 'rakshapath_shared_trips_registry'
@@ -111,6 +113,36 @@ export const tripService = {
 
     storageService.set(getUserActiveTripKey(userId), activeTrip)
 
+    // Sync to backend POST /trips when live API enabled
+    if (!USE_MOCK) {
+      const waypoints = activeRoute.waypoints || []
+      const originCoord = waypoints[0] || [12.9345, 77.6245]
+      const destCoord = waypoints[waypoints.length - 1] || [12.9719, 77.6412]
+      const geoCoords = waypoints.map(([lat, lng]) => [lng, lat])
+
+      apiClient.post('/trips', {
+        route: {
+          type: 'LineString',
+          coordinates: geoCoords.length >= 2 ? geoCoords : [[originCoord[1], originCoord[0]], [destCoord[1], destCoord[0]]],
+        },
+        destination: {
+          lat: destCoord[0],
+          lng: destCoord[1],
+          name: end.trim(),
+        },
+        origin_lat: originCoord[0],
+        origin_lng: originCoord[1],
+      }).then((res) => {
+        if (res?.id) {
+          const current = this.getActiveTrip(userId)
+          if (current) {
+            current.backendTripId = res.id
+            storageService.set(getUserActiveTripKey(userId), current)
+          }
+        }
+      }).catch((e) => console.warn('Backend trip start notice:', e))
+    }
+
     // Log trip notification
     notificationService.addNotification(userId, {
       type: NOTIFICATION_TYPES.TRIP,
@@ -207,6 +239,10 @@ export const tripService = {
     storageService.set(getUserActiveTripKey(userId), updated)
     this.syncActiveTripToSharedRegistry(userId, updated)
 
+    if (!USE_MOCK && trip.backendTripId) {
+      apiClient.post(`/trips/${trip.backendTripId}/pause`).catch(() => {})
+    }
+
     notificationService.addNotification(userId, {
       type: NOTIFICATION_TYPES.TRIP,
       title: 'Journey Paused',
@@ -231,6 +267,10 @@ export const tripService = {
     const updated = { ...trip, status: 'Active', isPaused: false, lastTickAt: Date.now() }
     storageService.set(getUserActiveTripKey(userId), updated)
     this.syncActiveTripToSharedRegistry(userId, updated)
+
+    if (!USE_MOCK && trip.backendTripId) {
+      apiClient.post(`/trips/${trip.backendTripId}/resume`).catch(() => {})
+    }
 
     notificationService.addNotification(userId, {
       type: NOTIFICATION_TYPES.TRIP,
@@ -276,6 +316,9 @@ export const tripService = {
     storageService.set(tripsKey, updatedTrips)
 
     // 2. Clear active trip
+    if (!USE_MOCK && trip.backendTripId) {
+      apiClient.post(`/trips/${trip.backendTripId}/end`).catch(() => {})
+    }
     storageService.set(getUserActiveTripKey(userId), null)
 
     // 3. Mark completed in shared registry
@@ -362,6 +405,24 @@ export const tripService = {
     }
     storageService.set(getUserFamilyShareConfigKey(userId), config)
 
+    // Call backend POST /trips/{id}/share if connected
+    if (!USE_MOCK && activeTrip?.backendTripId) {
+      apiClient.post(`/trips/${activeTrip.backendTripId}/share?expires_in_hours=${durationHours}`)
+        .then((shareRes) => {
+          if (shareRes?.share_token) {
+            const reg = getSharedRegistry()
+            reg[shareRes.share_token] = {
+              ...payload,
+              token: shareRes.share_token,
+              shareUrl: shareRes.share_url,
+              expiresAt: shareRes.expires_at || expiresAt,
+            }
+            storageService.set(SHARED_REGISTRY_KEY, reg)
+          }
+        })
+        .catch((e) => console.warn('Backend trip share creation notice:', e))
+    }
+
     notificationService.addNotification(userId, {
       type: NOTIFICATION_TYPES.FAMILY,
       title: 'Family Sharing Active',
@@ -393,6 +454,11 @@ export const tripService = {
       expiresAt: null,
     })
 
+    const activeTrip = this.getActiveTrip(userId)
+    if (!USE_MOCK && activeTrip?.backendTripId) {
+      apiClient.delete(`/trips/${activeTrip.backendTripId}/share`).catch(() => {})
+    }
+
     notificationService.addNotification(userId, {
       type: NOTIFICATION_TYPES.FAMILY,
       title: 'Sharing Revoked',
@@ -410,6 +476,25 @@ export const tripService = {
    */
   getSharedTripByToken(token) {
     if (!token) return null
+
+    if (!USE_MOCK) {
+      apiClient.get(`/shared/${token}`, { skipAuth: true })
+        .then((remote) => {
+          if (remote) {
+            const reg = getSharedRegistry()
+            reg[token] = {
+              ...(reg[token] || {}),
+              token,
+              status: remote.status ? (remote.status.charAt(0).toUpperCase() + remote.status.slice(1)) : 'Active',
+              progress: remote.progress ?? 0,
+              lastUpdated: remote.last_updated || new Date().toISOString(),
+              location: remote.location || null,
+            }
+            storageService.set(SHARED_REGISTRY_KEY, reg)
+          }
+        }).catch(() => {})
+    }
+
     const registry = getSharedRegistry()
     const record = registry[token]
 

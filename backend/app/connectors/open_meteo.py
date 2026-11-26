@@ -11,15 +11,27 @@ from app.schemas.hazard import HazardCreate, GeoJSONGeometry
 logger = logging.getLogger(__name__)
 
 # WMO Weather interpretation codes mapped to hazard metadata
+# Note: Weather conditions represent real-time and forecast risks (e.g. low visibility, slippery road, water logging)
 WMO_HAZARD_MAP: Dict[int, Dict[str, Any]] = {
-    65: {"type": "heavy_rainfall", "severity": 3, "confidence": 0.85, "desc": "Heavy rainfall alert"},
-    66: {"type": "slippery_road", "severity": 2, "confidence": 0.80, "desc": "Light freezing rain / slippery roads"},
-    67: {"type": "slippery_road", "severity": 3, "confidence": 0.90, "desc": "Heavy freezing rain / hazardous icy roads"},
-    75: {"type": "heavy_snowfall", "severity": 3, "confidence": 0.85, "desc": "Heavy snowfall affecting road visibility"},
-    82: {"type": "heavy_rainfall", "severity": 3, "confidence": 0.85, "desc": "Violent rain showers reported"},
-    95: {"type": "thunderstorm", "severity": 3, "confidence": 0.90, "desc": "Active thunderstorm and lightning warning"},
-    96: {"type": "severe_storm", "severity": 4, "confidence": 0.95, "desc": "Severe thunderstorm with slight hail"},
-    99: {"type": "severe_storm", "severity": 4, "confidence": 0.95, "desc": "Severe thunderstorm with heavy hail and extreme wind"},
+    45: {"type": "low_visibility", "severity": 2, "confidence": 0.80, "desc": "Fog / low visibility warning (weather risk)"},
+    48: {"type": "low_visibility", "severity": 2, "confidence": 0.85, "desc": "Depositing rime fog / severe visibility drop (weather risk)"},
+    51: {"type": "slippery_road", "severity": 1, "confidence": 0.70, "desc": "Light drizzle / slick road surface (weather risk)"},
+    53: {"type": "slippery_road", "severity": 2, "confidence": 0.75, "desc": "Moderate drizzle / slippery road surface (weather risk)"},
+    55: {"type": "slippery_road", "severity": 2, "confidence": 0.80, "desc": "Dense drizzle / slick road conditions (weather risk)"},
+    61: {"type": "slippery_road", "severity": 1, "confidence": 0.75, "desc": "Slight rain / slick roads (weather risk)"},
+    63: {"type": "slippery_road", "severity": 2, "confidence": 0.80, "desc": "Moderate rain / wet road conditions (weather risk)"},
+    65: {"type": "heavy_rainfall", "severity": 3, "confidence": 0.85, "desc": "Heavy rainfall alert (weather risk)"},
+    66: {"type": "slippery_road", "severity": 2, "confidence": 0.80, "desc": "Light freezing rain / slippery roads (weather risk)"},
+    67: {"type": "slippery_road", "severity": 3, "confidence": 0.90, "desc": "Heavy freezing rain / hazardous icy roads (weather risk)"},
+    71: {"type": "slippery_road", "severity": 2, "confidence": 0.80, "desc": "Slight snowfall / slippery surface (weather risk)"},
+    73: {"type": "slippery_road", "severity": 2, "confidence": 0.85, "desc": "Moderate snowfall / icy roads (weather risk)"},
+    75: {"type": "heavy_snowfall", "severity": 3, "confidence": 0.85, "desc": "Heavy snowfall affecting road visibility (weather risk)"},
+    80: {"type": "slippery_road", "severity": 2, "confidence": 0.75, "desc": "Slight rain showers (weather risk)"},
+    81: {"type": "water_logging", "severity": 2, "confidence": 0.80, "desc": "Moderate rain showers / water accumulation (weather risk)"},
+    82: {"type": "heavy_rainfall", "severity": 3, "confidence": 0.85, "desc": "Violent rain showers reported (weather risk)"},
+    95: {"type": "thunderstorm", "severity": 3, "confidence": 0.90, "desc": "Active thunderstorm and lightning warning (weather risk)"},
+    96: {"type": "severe_storm", "severity": 4, "confidence": 0.95, "desc": "Severe thunderstorm with slight hail (weather risk)"},
+    99: {"type": "severe_storm", "severity": 4, "confidence": 0.95, "desc": "Severe thunderstorm with heavy hail and extreme wind (weather risk)"},
 }
 
 
@@ -32,8 +44,12 @@ class OpenMeteoConnector(BaseHazardConnector):
         self.api_url = api_url or settings.OPEN_METEO_API_URL
         self.timeout = timeout
 
+    def is_configured(self) -> bool:
+        """Open-Meteo provides free public access without requiring an API key."""
+        return True
+
     def fetch_hazards(self, bbox: Optional[str] = None) -> List[HazardCreate]:
-        bounding_box = bbox or settings.DEFAULT_INGESTION_BBOX
+        bounding_box = bbox or settings.get_ingestion_bbox()
         
         # Parse bbox [min_lon, min_lat, max_lon, max_lat] to compute center / sample points
         try:
@@ -42,8 +58,8 @@ class OpenMeteoConnector(BaseHazardConnector):
             center_lat = (min_lat + max_lat) / 2.0
             center_lon = (min_lon + max_lon) / 2.0
         except Exception as e:
-            logger.warning(f"Invalid bbox format '{bbox}', using default coordinates: {e}")
-            center_lat, center_lon = 12.9716, 77.5946
+            logger.warning(f"Invalid bbox format '{bbox}', using configured ingestion center: {e}")
+            center_lat, center_lon = settings.INGESTION_CENTER_LAT, settings.INGESTION_CENTER_LON
 
         params = {
             "latitude": center_lat,

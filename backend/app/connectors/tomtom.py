@@ -5,6 +5,7 @@ from typing import List, Optional, Dict, Any
 
 from app.connectors.base import BaseHazardConnector
 from app.core.config import settings
+from app.core.security import redact_secrets
 from app.schemas.hazard import HazardCreate, GeoJSONGeometry
 
 logger = logging.getLogger(__name__)
@@ -48,11 +49,15 @@ class TomTomConnector(BaseHazardConnector):
         self.api_key = api_key or settings.TOMTOM_API_KEY
         self.timeout = timeout
 
+    def is_configured(self) -> bool:
+        """Check whether a valid TomTom API key is present."""
+        return bool(self.api_key and self.api_key.strip() and self.api_key != "your_tomtom_api_key_here")
+
     def fetch_hazards(self, bbox: Optional[str] = None) -> List[HazardCreate]:
-        bounding_box = bbox or settings.DEFAULT_INGESTION_BBOX
+        bounding_box = bbox or settings.get_ingestion_bbox()
         
-        if not self.api_key or self.api_key == "your_tomtom_api_key_here":
-            logger.warning("TomTom API key not configured. Returning empty live hazard list (or fallback).")
+        if not self.is_configured():
+            logger.info("TomTom API key not configured. Skipping live fetch.")
             return []
 
         # TomTom Incident Details v5 API
@@ -72,8 +77,14 @@ class TomTomConnector(BaseHazardConnector):
             data = response.json()
             return self.parse_incidents_response(data)
         except requests.exceptions.RequestException as e:
-            logger.error(f"TomTom API request failed: {e}")
-            raise
+            status_code = getattr(getattr(e, "response", None), "status_code", None)
+            err_type = type(e).__name__
+            if status_code:
+                short_msg = f"TomTom API request failed: HTTP {status_code} ({err_type})"
+            else:
+                short_msg = f"TomTom API request failed: {err_type}"
+            logger.error(short_msg)
+            raise RuntimeError(short_msg) from None
 
     def parse_incidents_response(self, data: Dict[str, Any]) -> List[HazardCreate]:
         """Parses TomTom API response payload into normalized HazardCreate objects."""

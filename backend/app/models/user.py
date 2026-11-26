@@ -2,7 +2,7 @@ import uuid
 from datetime import datetime
 from sqlalchemy import Column, String, DateTime, ForeignKey, CheckConstraint
 from sqlalchemy.dialects.postgresql import UUID
-from sqlalchemy.orm import relationship
+import sqlalchemy.orm as orm
 
 from app.db.session import Base
 
@@ -21,9 +21,9 @@ class User(Base):
     reset_token_expires_at = Column(DateTime, nullable=True)
     created_at = Column(DateTime, default=datetime.utcnow, nullable=False)
 
-    contacts = relationship("Contact", back_populates="user", cascade="all, delete-orphan")
-    trips = relationship("Trip", back_populates="user", cascade="all, delete-orphan")
-    sos_alerts = relationship("SOSAlert", back_populates="user", cascade="all, delete-orphan")
+    contacts = orm.relationship("Contact", back_populates="user", cascade="all, delete-orphan")
+    trips = orm.relationship("Trip", back_populates="user", cascade="all, delete-orphan")
+    sos_alerts = orm.relationship("SOSAlert", back_populates="user", cascade="all, delete-orphan")
 
 
 class Contact(Base):
@@ -34,10 +34,11 @@ class Contact(Base):
     name = Column(String(255), nullable=False)
     phone = Column(String(32), nullable=False)
     type = Column(String(32), nullable=False)
+    relationship = Column(String(64), nullable=True)
     created_at = Column(DateTime, default=datetime.utcnow, nullable=False)
 
     __table_args__ = (
         CheckConstraint("type IN ('family', 'police')", name="check_contact_type"),
     )
 
-    user = relationship("User", back_populates="contacts")
+    user = orm.relationship("User", back_populates="contacts")

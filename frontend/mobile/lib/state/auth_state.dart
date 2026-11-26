@@ -1,10 +1,14 @@
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import '../core/config.dart';
 import '../models/user.dart';
 import '../data/repositories/auth_repository.dart';
 
 /// Provider for AuthRepository instance.
 final authRepositoryProvider = Provider<AuthRepository>((ref) {
-  return MockAuthRepository();
+  if (AppConfig.useMock) {
+    return MockAuthRepository();
+  }
+  return ApiAuthRepository();
 });
 
 /// Riverpod state data model for authentication.

@@ -1,4 +1,5 @@
 import json
+import requests
 from pathlib import Path
 from datetime import datetime, timedelta, timezone
 from unittest.mock import patch, MagicMock
@@ -6,7 +7,7 @@ import pytest
 from fastapi.testclient import TestClient
 
 from app.main import app
-from app.api.endpoints.hazards import get_db
+from app.core.deps import get_db
 from app.connectors.tomtom import TomTomConnector
 from app.connectors.open_meteo import OpenMeteoConnector
 from app.connectors.sample_seed import SampleSeedConnector
@@ -153,7 +154,7 @@ def test_mocked_api_endpoints():
             assert data[0]["source"] == "tomtom"
             assert data[0]["status"] == "success"
     finally:
-        app.dependency_overrides.clear()
+        app.dependency_overrides.pop(get_db, None)
 
 
 def test_mocked_deduplication_and_persistence():
@@ -197,41 +198,113 @@ def test_mocked_hazard_expiry_and_archival():
     service = HazardIngestionService()
     mock_db = MagicMock()
 
-    exp_haz = MagicMock()
-    exp_haz.id = "mock-exp-1"
-    exp_haz.archived_at = None
-
-    mock_db.query.return_value.filter.return_value.all.return_value = [exp_haz]
+    mock_db.query.return_value.filter.return_value.update.return_value = 1
 
     archived_count = service.archive_expired_hazards(mock_db)
     assert archived_count == 1
-    assert exp_haz.archived_at is not None
     mock_db.commit.assert_called()
 
 
-def test_mocked_ingestion_failure_drill():
-    """Unit test simulating external network failure recorded in hazard_sources_log."""
+def test_tomtom_connector_network_error_redaction():
+    """Verify network errors from TomTom connector produce short messages and never leak secret keys."""
+    connector = TomTomConnector(api_key="SUPER_SECRET_KEY_12345")
+    with patch("requests.get", side_effect=requests.exceptions.ConnectTimeout("https://api.tomtom.com/traffic/services/5/incidentDetails?key=SUPER_SECRET_KEY_12345")):
+        with pytest.raises(RuntimeError) as exc_info:
+            connector.fetch_hazards()
+        err_msg = str(exc_info.value)
+        assert "SUPER_SECRET_KEY_12345" not in err_msg
+        assert "TomTom API request failed" in err_msg
+        assert "ConnectTimeout" in err_msg
+
+
+def test_deduplicate_recovers_from_aborted_transaction_state():
+    """
+    Test reproducing the ingestion bug:
+    When a database session enters deduplicate_and_persist in an aborted/dirty transaction state,
+    proper rollback must restore session sanity and allow saving valid hazards without failing.
+    """
     service = HazardIngestionService()
     mock_db = MagicMock()
 
-    with patch.object(service.connectors["tomtom"], "fetch_hazards", side_effect=Exception("API Gateway 502")):
-        summary = service.ingest_all(mock_db, sources=["tomtom"])
-        assert summary.status == "completed"
-        assert summary.hazards_ingested == 0
-        assert len(summary.logs) == 1
-        assert summary.logs[0]["status"] == "failed"
-        assert "API Gateway 502" in summary.logs[0]["error"]
-        mock_db.add.assert_called()
-        mock_db.commit.assert_called()
+    # Simulate an aborted transaction where the first query would fail with InvalidRequestError
+    # if rollback was not called
+    call_order = []
+    def record_rollback():
+        call_order.append("rollback")
+    mock_db.rollback.side_effect = record_rollback
+
+    h = HazardCreate(
+        id="test-haz-recover",
+        type="water_logging",
+        severity=3,
+        confidence=0.9,
+        source="tomtom",
+        description="Flooding underpass",
+        geometry=GeoJSONGeometry(type="Point", coordinates=[77.62, 12.93]),
+        created_at=datetime.now(timezone.utc),
+        expires_at=datetime.now(timezone.utc) + timedelta(hours=2),
+    )
+
+    # Mock query returning None (new hazard)
+    mock_db.query.return_value.filter.return_value.first.return_value = None
+    mock_db.execute.return_value.fetchone.return_value = None
+
+    result = service.deduplicate_and_persist(mock_db, [h])
+    # Verify rollback was called at the start to clean any invalid transaction
+    assert "rollback" in call_order
+    assert result == 1
+    mock_db.commit.assert_called()
+
+
+def test_deduplicate_row_failure_does_not_break_batch():
+    """Verify that a single bad row inside deduplicate_and_persist does not abort the entire batch."""
+    service = HazardIngestionService()
+    mock_db = MagicMock()
+
+    h_bad = HazardCreate(
+        id="bad-hazard",
+        type="accident",
+        severity=2,
+        confidence=0.8,
+        source="tomtom",
+        description="Corrupt",
+        geometry=GeoJSONGeometry(type="Point", coordinates=[77.60, 12.90]),
+        created_at=datetime.now(timezone.utc),
+        expires_at=datetime.now(timezone.utc) + timedelta(hours=1),
+    )
+    h_good = HazardCreate(
+        id="good-hazard",
+        type="road_closure",
+        severity=4,
+        confidence=0.95,
+        source="tomtom",
+        description="Legitimate closure",
+        geometry=GeoJSONGeometry(type="Point", coordinates=[77.61, 12.91]),
+        created_at=datetime.now(timezone.utc),
+        expires_at=datetime.now(timezone.utc) + timedelta(hours=1),
+    )
+
+    # First hazard raises on flush, second succeeds
+    mock_db.flush.side_effect = [Exception("PostGIS invalid geometry on bad-hazard"), None]
+    mock_db.query.return_value.filter.return_value.first.return_value = None
+    mock_db.execute.return_value.fetchone.return_value = None
+
+    result = service.deduplicate_and_persist(mock_db, [h_bad, h_good])
+    assert result.saved == 1
+    assert result.skipped == 1
+    mock_db.commit.assert_called()
 
 
 
 def test_spatial_deduplication_and_persistence(db):
     """Verify spatial deduplication merges duplicate reports within 50m of same type in live PostGIS."""
+    import uuid
+    from app.models.hazard import Hazard
     service = HazardIngestionService()
 
-    test_id_1 = "haz-dedup-test-1"
-    test_id_2 = "haz-dedup-test-2"
+    suffix = uuid.uuid4().hex[:6]
+    test_id_1 = f"haz-dedup-test-1-{suffix}"
+    test_id_2 = f"haz-dedup-test-2-{suffix}"
 
     h1 = HazardCreate(
         id=test_id_1,
@@ -258,24 +331,30 @@ def test_spatial_deduplication_and_persistence(db):
         expires_at=datetime.now(timezone.utc) + timedelta(hours=4),
     )
 
-    service.deduplicate_and_persist(db, [h1])
-    active = service.get_active_hazards(db, hazard_type="water_logging")
-    matching = [x for x in active if x.id == test_id_1]
-    assert len(matching) == 1
-    assert matching[0].severity == 2
+    try:
+        service.deduplicate_and_persist(db, [h1])
+        active = service.get_active_hazards(db, hazard_type="water_logging")
+        matching = [x for x in active if x.id == test_id_1]
+        assert len(matching) == 1
+        assert matching[0].severity == 2
 
-    service.deduplicate_and_persist(db, [h2])
-    active_after = service.get_active_hazards(db, hazard_type="water_logging")
-    merged = [x for x in active_after if x.id == test_id_1]
-    assert len(merged) == 1
-    assert merged[0].severity == 3
-    assert merged[0].confidence == 0.95
+        service.deduplicate_and_persist(db, [h2])
+        active_after = service.get_active_hazards(db, hazard_type="water_logging")
+        merged = [x for x in active_after if x.id == test_id_1]
+        assert len(merged) == 1
+        assert merged[0].severity == 3
+        assert merged[0].confidence == 0.95
+    finally:
+        db.query(Hazard).filter(Hazard.id.in_([test_id_1, test_id_2])).delete(synchronize_session=False)
+        db.commit()
 
 
 def test_hazard_expiry_and_archival(db):
     """Verify expired hazards are flagged as archived."""
+    import uuid
+    from app.models.hazard import Hazard
     service = HazardIngestionService()
-    expired_id = "haz-expired-test"
+    expired_id = f"haz-expired-test-{uuid.uuid4().hex[:6]}"
 
     h_exp = HazardCreate(
         id=expired_id,
@@ -289,12 +368,16 @@ def test_hazard_expiry_and_archival(db):
         expires_at=datetime.now(timezone.utc) - timedelta(minutes=10),
     )
 
-    service.deduplicate_and_persist(db, [h_exp])
-    archived_count = service.archive_expired_hazards(db)
-    assert archived_count >= 1
+    try:
+        service.deduplicate_and_persist(db, [h_exp])
+        archived_count = service.archive_expired_hazards(db)
+        assert archived_count >= 1
 
-    active = service.get_active_hazards(db)
-    assert not any(h.id == expired_id for h in active)
+        active = service.get_active_hazards(db)
+        assert not any(h.id == expired_id for h in active)
+    finally:
+        db.query(Hazard).filter(Hazard.id == expired_id).delete(synchronize_session=False)
+        db.commit()
 
 
 def test_ingestion_failure_drill(db):

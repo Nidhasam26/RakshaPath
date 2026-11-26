@@ -1,4 +1,6 @@
 import storageService from './storageService'
+import { apiClient } from './apiClient'
+import { USE_MOCK } from '../config/apiConfig'
 
 export const NOTIFICATION_TYPES = {
   HAZARD: 'hazard',
@@ -25,9 +27,44 @@ const DEFAULT_PREFERENCES = {
 
 export const notificationService = {
   /**
+   * Fetches latest notifications from FastAPI backend.
+   */
+  async fetchRemoteNotifications(userId) {
+    if (USE_MOCK) return []
+    try {
+      const res = await apiClient.get('/notifications')
+      if (Array.isArray(res)) {
+        const key = getUserNotificationsKey(userId)
+        const mapped = res.map((n) => ({
+          id: String(n.id),
+          type: n.notif_type || NOTIFICATION_TYPES.TRIP,
+          title: n.title,
+          message: n.message,
+          severity: n.data?.severity || 'Medium',
+          timestamp: n.created_at || new Date().toISOString(),
+          read: Boolean(n.is_read),
+          metadata: n.data || null,
+        }))
+        storageService.set(key, mapped)
+        if (typeof window !== 'undefined' && window.dispatchEvent) {
+          window.dispatchEvent(new CustomEvent('rakshapath:notifications_updated', { detail: { userId } }))
+        }
+        return mapped
+      }
+    } catch (e) {
+      console.warn('Unable to load live backend notifications:', e)
+    }
+    return this.getNotifications(userId)
+  },
+
+  /**
    * Retrieves all notifications for the given user.
    */
   getNotifications(userId) {
+    if (!USE_MOCK) {
+      // Trigger background sync
+      this.fetchRemoteNotifications(userId).catch(() => { })
+    }
     const key = getUserNotificationsKey(userId)
     const list = storageService.get(key, [])
     return Array.isArray(list) ? list : []
@@ -38,8 +75,47 @@ export const notificationService = {
    */
   getUserPreferences(userId) {
     const key = getUserPreferencesKey(userId)
+    if (!USE_MOCK) {
+      apiClient.get('/notifications/preferences')
+        .then((remotePrefs) => {
+          if (remotePrefs && typeof remotePrefs === 'object') {
+            const merged = { ...DEFAULT_PREFERENCES, ...remotePrefs }
+            storageService.set(key, merged)
+          }
+        }).catch(() => { })
+    }
     const prefs = storageService.get(key, DEFAULT_PREFERENCES)
     return { ...DEFAULT_PREFERENCES, ...(prefs || {}) }
+  },
+
+  /**
+   * Saves updated user preferences to backend and local storage.
+   */
+  async saveUserPreferences(userId, prefs) {
+    const key = getUserPreferencesKey(userId)
+    const updated = { ...DEFAULT_PREFERENCES, ...prefs }
+    storageService.set(key, updated)
+    if (!USE_MOCK) {
+      try {
+        await apiClient.put('/notifications/preferences', updated)
+      } catch (e) {
+        console.warn('Unable to sync preferences to backend:', e)
+      }
+    }
+    return updated
+  },
+
+  /**
+   * Registers device push token with backend POST /notifications/push-token.
+   */
+  async registerPushToken(token) {
+    if (USE_MOCK || !token) return null
+    try {
+      return await apiClient.post('/notifications/push-token', { token })
+    } catch (e) {
+      console.warn('Push token registration report:', e)
+      return null
+    }
   },
 
   /**
@@ -108,9 +184,13 @@ export const notificationService = {
    */
   markAsRead(userId, notifId) {
     const key = getUserNotificationsKey(userId)
-    const current = this.getNotifications(userId)
+    const current = storageService.get(key, [])
     const updated = current.map((n) => (n.id === notifId ? { ...n, read: true } : n))
     storageService.set(key, updated)
+
+    if (!USE_MOCK) {
+      apiClient.put(`/notifications/${notifId}/read`).catch(() => { })
+    }
 
     if (typeof window !== 'undefined' && window.dispatchEvent) {
       window.dispatchEvent(new CustomEvent('rakshapath:notifications_updated', { detail: { userId } }))
@@ -123,9 +203,13 @@ export const notificationService = {
    */
   markAllAsRead(userId) {
     const key = getUserNotificationsKey(userId)
-    const current = this.getNotifications(userId)
+    const current = storageService.get(key, [])
     const updated = current.map((n) => ({ ...n, read: true }))
     storageService.set(key, updated)
+
+    if (!USE_MOCK) {
+      apiClient.put('/notifications/read-all').catch(() => { })
+    }
 
     if (typeof window !== 'undefined' && window.dispatchEvent) {
       window.dispatchEvent(new CustomEvent('rakshapath:notifications_updated', { detail: { userId } }))

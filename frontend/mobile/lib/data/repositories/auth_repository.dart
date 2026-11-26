@@ -2,6 +2,7 @@ import 'dart:convert';
 import 'package:crypto/crypto.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import '../../models/user.dart';
+import '../services/api_client.dart';
 
 /// Abstract authentication repository interface.
 /// Covers PRD: Section 12 (Users) and Level 1 Core Auth
@@ -169,6 +170,85 @@ class MockAuthRepository implements AuthRepository {
         name: userName ?? 'User',
         phone: userPhone,
       );
+    }
+    return null;
+  }
+
+  @override
+  Future<bool> isSignedIn() async {
+    final user = await getCurrentUser();
+    return user != null;
+  }
+}
+
+/// Real API implementation of AuthRepository calling FastAPI backend.
+class ApiAuthRepository implements AuthRepository {
+  final ApiClient _apiClient;
+
+  ApiAuthRepository({ApiClient? apiClient})
+      : _apiClient = apiClient ?? ApiClient();
+
+  @override
+  Future<User?> signIn(String phone, String password) async {
+    final res = await _apiClient.post(
+      '/auth/login',
+      body: {'phone': phone.trim(), 'password': password},
+      skipAuth: true,
+    );
+    if (res is Map && res['access_token'] != null) {
+      final token = res['access_token'].toString();
+      await _apiClient.setToken(token);
+      final userData = res['user'] as Map<String, dynamic>?;
+      return User(
+        id: userData?['id']?.toString() ?? 'user',
+        name: userData?['name']?.toString() ?? 'User',
+        phone: userData?['phone']?.toString() ?? phone,
+        createdAt: userData?['created_at'] != null
+            ? DateTime.tryParse(userData!['created_at'].toString())
+            : null,
+      );
+    }
+    throw ApiException('Authentication failed: missing token.');
+  }
+
+  @override
+  Future<User?> signUp(String name, String phone, String password) async {
+    await _apiClient.post(
+      '/auth/register',
+      body: {
+        'name': name.trim(),
+        'phone': phone.trim(),
+        'password': password,
+      },
+      skipAuth: true,
+    );
+    // After registration, log in to establish token session
+    return await signIn(phone, password);
+  }
+
+  @override
+  Future<void> signOut() async {
+    await _apiClient.clearToken();
+  }
+
+  @override
+  Future<User?> getCurrentUser() async {
+    final token = await _apiClient.getToken();
+    if (token == null || token.isEmpty) return null;
+    try {
+      final res = await _apiClient.get('/auth/me');
+      if (res is Map) {
+        return User(
+          id: res['id']?.toString() ?? 'user',
+          name: res['name']?.toString() ?? 'User',
+          phone: res['phone']?.toString() ?? '',
+          createdAt: res['created_at'] != null
+              ? DateTime.tryParse(res['created_at'].toString())
+              : null,
+        );
+      }
+    } catch (_) {
+      await signOut();
     }
     return null;
   }

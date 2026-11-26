@@ -2,7 +2,7 @@ import json
 import os
 import sys
 from pathlib import Path
-from typing import Any, List, Union
+from typing import Any, List, Optional, Union
 from pydantic_settings import BaseSettings, SettingsConfigDict
 from pydantic import field_validator
 from dotenv import load_dotenv
@@ -27,6 +27,27 @@ DEFAULT_CORS_ORIGINS: List[str] = [
     "http://localhost:3000",
     "http://10.0.2.2:8000",
 ]
+
+
+def parse_admin_emails_value(v: Any) -> List[str]:
+    """Parse ADMIN_EMAILS from comma-separated string, JSON list, or list."""
+    if v is None:
+        return []
+    if isinstance(v, list):
+        return [str(item).strip().lower() for item in v if str(item).strip()]
+    if isinstance(v, str):
+        v = v.strip()
+        if not v:
+            return []
+        if v.startswith("[") and v.endswith("]"):
+            try:
+                parsed = json.loads(v)
+                if isinstance(parsed, list):
+                    return [str(item).strip().lower() for item in parsed if str(item).strip()]
+            except Exception:
+                pass
+        return [item.strip().lower() for item in v.split(",") if item.strip()]
+    return []
 
 
 def parse_cors_origins_value(v: Any) -> List[str]:
@@ -99,8 +120,14 @@ class Settings(BaseSettings):
     # The field_validator below handles all formats before pydantic type-checks the value.
     CORS_ORIGINS: Union[str, List[str]] = DEFAULT_CORS_ORIGINS
 
+    # Admin users list: emails specified here are granted admin role upon registration
+    ADMIN_EMAILS: Union[str, List[str]] = []
+
     # Database: must be provided via DATABASE_URL in .env. No default host 'db'.
     DATABASE_URL: str = ""
+
+    # Dedicated test database (MUST be different from DATABASE_URL)
+    TEST_DATABASE_URL: str = ""
 
     # Redis: optional for caching and live pubsub. In-memory fallback if omitted.
     REDIS_URL: str = ""
@@ -108,14 +135,39 @@ class Settings(BaseSettings):
     # External APIs & Connectors (all optional; report 'not configured' if omitted)
     TOMTOM_API_KEY: str = ""
     OPENROUTESERVICE_API_KEY: str = ""
+    OPENROUTESERVICE_BASE_URL: str = "https://api.openrouteservice.org"
     OPEN_METEO_API_URL: str = "https://api.open-meteo.com/v1/forecast"
     TWILIO_ACCOUNT_SID: str = ""
     TWILIO_AUTH_TOKEN: str = ""
     TWILIO_PHONE_NUMBER: str = ""
+    FIREBASE_CREDENTIALS_PATH: str = ""
+    FIREBASE_PROJECT_ID: str = ""
 
     # Ingestion & Matching Config
-    DEFAULT_INGESTION_BBOX: str = "77.50,12.85,77.75,13.05"
+    INGESTION_CENTER_LAT: float = 12.9716
+    INGESTION_CENTER_LON: float = 77.5946
+    INGESTION_RADIUS_KM: float = 20.0
+    INGESTION_INTERVAL_MINUTES: int = 15
+    DEFAULT_INGESTION_BBOX: Optional[str] = None
     HAZARD_DEDUPLICATION_DISTANCE_METERS: int = 50
+
+    def get_ingestion_bbox(self) -> str:
+        """
+        Return the ingestion bounding box "min_lon,min_lat,max_lon,max_lat".
+        Uses DEFAULT_INGESTION_BBOX if explicitly set, otherwise calculates from
+        INGESTION_CENTER_LAT, INGESTION_CENTER_LON, and INGESTION_RADIUS_KM.
+        """
+        if self.DEFAULT_INGESTION_BBOX and self.DEFAULT_INGESTION_BBOX.strip():
+            return self.DEFAULT_INGESTION_BBOX.strip()
+        import math
+        delta_lat = self.INGESTION_RADIUS_KM / 111.32
+        rad = math.radians(self.INGESTION_CENTER_LAT)
+        delta_lon = self.INGESTION_RADIUS_KM / (111.32 * max(math.cos(rad), 0.01))
+        min_lat = round(self.INGESTION_CENTER_LAT - delta_lat, 4)
+        max_lat = round(self.INGESTION_CENTER_LAT + delta_lat, 4)
+        min_lon = round(self.INGESTION_CENTER_LON - delta_lon, 4)
+        max_lon = round(self.INGESTION_CENTER_LON + delta_lon, 4)
+        return f"{min_lon},{min_lat},{max_lon},{max_lat}"
 
     # Demo & Thresholds
     DEMO_MODE: bool = True
@@ -129,9 +181,21 @@ class Settings(BaseSettings):
     def validate_cors_origins(cls, v: Any) -> List[str]:
         return parse_cors_origins_value(v)
 
+    @field_validator("ADMIN_EMAILS", mode="before")
+    @classmethod
+    def validate_admin_emails(cls, v: Any) -> List[str]:
+        return parse_admin_emails_value(v)
+
     @field_validator("DATABASE_URL", mode="before")
     @classmethod
     def format_database_url(cls, v: Union[str, None]) -> str:
+        if not v:
+            return ""
+        return normalize_database_url(v)
+
+    @field_validator("TEST_DATABASE_URL", mode="before")
+    @classmethod
+    def format_test_database_url(cls, v: Union[str, None]) -> str:
         if not v:
             return ""
         return normalize_database_url(v)
