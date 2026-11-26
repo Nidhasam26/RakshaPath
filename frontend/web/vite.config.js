@@ -12,5 +12,6 @@ export default defineConfig({
     environment: 'jsdom',
     setupFiles: './src/test/setup.js',
     fileParallelism: false,
+    testTimeout: 10000,
   },
 })

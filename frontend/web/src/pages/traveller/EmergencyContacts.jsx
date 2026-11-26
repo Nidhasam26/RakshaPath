@@ -1,6 +1,7 @@
 import { useState } from 'react'
 import { Check, Info, Phone, Plus, ShieldCheck, Star, Trash2, UserRound, Users } from 'lucide-react'
 import { useContacts } from '../../hooks/useContacts'
+import { validateContact } from '../../utils/contacts'
 import PageHeader from '../../components/PageHeader'
 
 const emptyForm = { name: '', relationship: '', phone: '' }
@@ -20,22 +21,38 @@ function EmergencyContacts() {
   const [form, setForm] = useState(emptyForm)
   const [error, setError] = useState('')
 
-  const addContact = (event) => {
+  const addContact = async (event) => {
     event.preventDefault()
     setError('')
-    const result = saveContact({
+
+    const validation = validateContact({
       name: form.name,
       relationship: form.relationship,
       phone: form.phone,
       requirePhone: true,
     })
-    if (!result.success) {
-      setError(result.error)
+    if (!validation.valid) {
+      setError(validation.error)
       return
     }
-    setForm(emptyForm)
-    setError('')
-    setShowForm(false)
+
+    try {
+      const result = await saveContact({
+        name: form.name,
+        relationship: form.relationship,
+        phone: form.phone,
+        requirePhone: true,
+      })
+      if (!result?.success) {
+        setError(result?.error || 'Failed to save contact.')
+        return
+      }
+      setForm(emptyForm)
+      setError('')
+      setShowForm(false)
+    } catch (err) {
+      setError(err?.message || 'An unexpected error occurred while saving contact.')
+    }
   }
 
   return (
