@@ -9,6 +9,7 @@ from app.models.user import User, Contact
 from app.models.trip import Trip
 from app.models.sos import SOSAlert, SOSRetryQueue
 from app.models.police import PoliceIncident
+from app.models.notification import Notification
 from app.services.sos_service import sos_service
 from shapely.geometry import LineString
 from geoalchemy2.shape import from_shape
@@ -41,6 +42,7 @@ def test_user(db):
 
     yield user
 
+    db.query(Notification).filter(Notification.user_id == user.id).delete()
     db.query(PoliceIncident).filter(PoliceIncident.user_id == user.id).delete()
     db.query(SOSRetryQueue).filter(SOSRetryQueue.contact_id == contact.id).delete()
     db.query(SOSAlert).filter(SOSAlert.user_id == user.id).delete()
@@ -208,3 +210,98 @@ def test_sos_history_and_detail(test_user, auth_headers):
     assert history_res.status_code == 200
     alerts = history_res.json()
     assert len(alerts) >= 2
+
+
+def test_sos_missing_coordinates_never_invents_city_gps_and_persists_notification(test_user, auth_headers, db):
+    """
+    When GPS coordinates are omitted and no active trip exists:
+    - Does NOT invent city coordinates in incident description or SMS text.
+    - Returns location_available=False and location_source='unavailable'.
+    - Persists an in-app Notification row for the user.
+    """
+    client = TestClient(app)
+    with patch.object(sos_service, "is_twilio_configured", return_value=False):
+        res = client.post(
+            "/sos",
+            json={"lat": None, "lng": None, "note": "Permission denied on browser"},
+            headers=auth_headers,
+        )
+        assert res.status_code == 201
+        data = res.json()
+        assert data["location_available"] is False
+        assert data["location_source"] == "unavailable"
+        assert data["queued_contacts_count"] >= 1
+
+        incident = db.query(PoliceIncident).filter(PoliceIncident.sos_id == uuid.UUID(data["id"])).first()
+        assert incident is not None
+        assert "Unavailable" in incident.description
+        assert test_user.email not in incident.description
+
+        retry_row = db.query(SOSRetryQueue).filter(SOSRetryQueue.sos_id == uuid.UUID(data["id"])).first()
+        assert retry_row is not None
+        assert "Unavailable" in retry_row.message
+        assert "maps.google.com/?q=12.9716" not in retry_row.message
+
+        notif = db.query(Notification).filter(Notification.user_id == test_user.id, Notification.type == "sos").first()
+        assert notif is not None
+        assert data["police_incident_number"] in notif.message
+
+
+def test_sos_retry_and_ownership_isolation(test_user, auth_headers, db):
+    """
+    Verifies POST /sos/{id}/retry increments retry_count safely and prevents another user
+    from viewing, retrying, or cancelling test_user's SOS alert.
+    """
+    client = TestClient(app)
+    other = User(
+        id=uuid.uuid4(),
+        email=f"other_sos_{uuid.uuid4().hex[:6]}@example.com",
+        phone=f"+9191{uuid.uuid4().int % 100000000:08d}",
+        password_hash="mock_hash",
+        name="Other Traveller",
+        role="user",
+    )
+    police_role_user = User(
+        id=uuid.uuid4(),
+        email=f"police_role_{uuid.uuid4().hex[:6]}@example.com",
+        phone=f"+9192{uuid.uuid4().int % 100000000:08d}",
+        password_hash="mock_hash",
+        name="Officer Kiran",
+        role="police",
+    )
+    db.add_all([other, police_role_user])
+    db.commit()
+
+    other_headers = {"Authorization": f"Bearer {create_access_token({'sub': str(other.id)})}"}
+    police_headers = {"Authorization": f"Bearer {create_access_token({'sub': str(police_role_user.id)})}"}
+
+    try:
+        with patch.object(sos_service, "is_twilio_configured", return_value=False):
+            create_res = client.post(
+                "/sos",
+                json={"lat": 12.9716, "lng": 77.5946, "accuracy_m": 18.4, "note": "Need help"},
+                headers=auth_headers,
+            )
+            assert create_res.status_code == 201
+            sos_id = create_res.json()["id"]
+
+            # Other user cannot view, retry, or cancel test_user's SOS
+            assert client.get(f"/sos/{sos_id}", headers=other_headers).status_code == 404
+            assert client.post(f"/sos/{sos_id}/retry", headers=other_headers).status_code == 404
+            assert client.post(f"/sos/{sos_id}/cancel", headers=other_headers).status_code == 404
+
+            # Owner can retry queued SMS
+            retry_res = client.post(f"/sos/{sos_id}/retry", headers=auth_headers)
+            assert retry_res.status_code == 200
+            assert retry_res.json()["status"] == "queued"
+
+            q_item = db.query(SOSRetryQueue).filter(SOSRetryQueue.sos_id == uuid.UUID(sos_id)).first()
+            assert q_item.retry_count == 1
+
+            # Police role user can view incidents on /police/incidents
+            pol_res = client.get("/police/incidents", headers=police_headers)
+            assert pol_res.status_code == 200
+            assert any(inc["sos_id"] == sos_id for inc in pol_res.json())
+    finally:
+        db.query(User).filter(User.id.in_([other.id, police_role_user.id])).delete()
+        db.commit()

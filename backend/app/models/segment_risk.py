@@ -4,7 +4,7 @@ from sqlalchemy import Column, String, Float, DateTime
 from sqlalchemy.dialects.postgresql import UUID
 from geoalchemy2 import Geometry
 
-from app.db.session import Base
+from app.db.session import Base, utcnow
 
 
 class SegmentRisk(Base):
@@ -15,4 +15,4 @@ class SegmentRisk(Base):
     geometry = Column(Geometry(geometry_type="GEOMETRY", srid=4326, spatial_index=True), nullable=False)
     risk_score = Column(Float, nullable=False)
     model_version = Column(String(64), nullable=False)
-    computed_at = Column(DateTime, default=datetime.utcnow, nullable=False)
+    computed_at = Column(DateTime, default=utcnow, nullable=False)

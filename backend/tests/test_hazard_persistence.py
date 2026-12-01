@@ -121,13 +121,10 @@ def test_auth_register_ignores_public_admin_role(client, db):
 
     try:
         res = client.post("/auth/register", json=payload)
-        assert res.status_code == 201
-        data = res.json()
-        assert data["user"]["role"] == "user"
+        assert res.status_code == 403
 
         user = db.query(User).filter(User.email == test_email).first()
-        assert user is not None
-        assert user.role == "user"
+        assert user is None
     finally:
         db.query(User).filter(User.email == test_email).delete()
         db.commit()

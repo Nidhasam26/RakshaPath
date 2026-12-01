@@ -9,7 +9,8 @@ from app.main import app
 from app.models.hazard import Hazard
 from app.core.config import settings
 from app.core.deps import get_db
-from app.services.route_service import route_service
+from app.schemas.route import RouteHazardDetail
+from app.services.route_service import route_service, RouteConfigurationError
 
 
 @pytest.fixture
@@ -18,8 +19,8 @@ def client():
 
 
 def test_route_missing_ors_key_returns_not_configured(client):
-    """When OPENROUTESERVICE_API_KEY is missing, POST /route must return a clear 'not configured' error."""
-    with patch.object(settings, "OPENROUTESERVICE_API_KEY", ""):
+    """When OPENROUTESERVICE_API_KEY is missing and routing provider is unavailable, POST /route must return a clear 'not configured' error."""
+    with patch.object(settings, "OPENROUTESERVICE_API_KEY", ""), patch.object(route_service, "fetch_routes_from_osrm", side_effect=RouteConfigurationError("OpenRouteService is not configured.")):
         res = client.post(
             "/route",
             json={
@@ -121,8 +122,10 @@ def test_route_planning_with_mocked_ors(client, db):
                 assert r1["route_index"] == 1
                 assert r1["distance_meters"] == 2500.0
                 assert r1["hazards_count"] == 0
-                assert r1["safety_score"] == 10.0
+                assert 0.0 < r1["safety_score"] <= 9.5
+                assert r1["safety_score"] > r0["safety_score"]
                 assert r1["is_safety_score_estimate"] is True
+                assert r1["confidence_level"] in ("High", "Moderate", "Low — Unmonitored")
 
                 # Recommended route must be Route 1 (safer)
                 assert r1["is_recommended"] is True
@@ -136,8 +139,80 @@ def test_route_planning_with_mocked_ors(client, db):
 
 
 def test_missing_data_never_raises_score():
-    """Missing or unmonitored data must never raise the safety score above the 10.0 ceiling."""
+    """Missing or unmonitored data must never raise the safety score above the 10.0 ceiling, and unmonitored roads are capped."""
     score, reasons = route_service.calculate_safety_score(hazards=[], distance_meters=5000.0)
     assert score <= 10.0
-    assert score == 10.0
-    assert any("estimate" in r.lower() or "caution" in r.lower() or "base" in r.lower() for r in reasons)
+    assert any("estimate" in r.lower() or "caution" in r.lower() or "base" in r.lower() or "monitoring" in r.lower() for r in reasons)
+
+
+def test_route_unmonitored_corridor_capped_and_confidence_low():
+    """Routes in unmonitored corridors with zero reported hazards must receive Low confidence and score <= 6.5."""
+    score, reasons = route_service.calculate_safety_score(
+        hazards=[],
+        distance_meters=800000.0,
+        monitoring_coverage_pct=15.0,
+        confidence_level="Low — Unmonitored",
+        weather_summary=None,
+    )
+    # Must NOT be 10.0!
+    assert score <= 6.5
+    assert any("unmonitored" in r.lower() or "not evidence of safe" in r.lower() for r in reasons)
+
+
+def test_route_stale_hazard_reduced_penalty():
+    """Stale hazard reports (>6h) must have reduced penalty compared to fresh hazards."""
+    now_utc = datetime.now(timezone.utc)
+    fresh_hazard = RouteHazardDetail(
+        id="h-fresh",
+        type="accident",
+        severity=3,
+        confidence=1.0,
+        source="police",
+        created_at=now_utc - timedelta(minutes=15),
+        is_stale=False,
+    )
+    stale_hazard = RouteHazardDetail(
+        id="h-stale",
+        type="accident",
+        severity=3,
+        confidence=1.0,
+        source="police",
+        created_at=now_utc - timedelta(hours=14),
+        is_stale=True,
+    )
+
+    score_fresh, _ = route_service.calculate_safety_score(
+        hazards=[fresh_hazard],
+        confidence_level="High",
+        monitoring_coverage_pct=90.0,
+    )
+    score_stale, _ = route_service.calculate_safety_score(
+        hazards=[stale_hazard],
+        confidence_level="High",
+        monitoring_coverage_pct=90.0,
+    )
+
+    assert score_stale > score_fresh  # Stale report has less severe penalty than active ongoing accident
+
+
+def test_route_closure_critical_penalty():
+    """Confirmed road closures must reduce safety score below 3.0 with Severe Danger assessment."""
+    closure_hazard = RouteHazardDetail(
+        id="h-closure",
+        type="road_closure",
+        severity=4,
+        confidence=1.0,
+        source="official",
+        created_at=datetime.now(timezone.utc),
+        is_stale=False,
+    )
+
+    res = route_service.calculate_safety_score(
+        hazards=[closure_hazard],
+        confidence_level="High",
+        monitoring_coverage_pct=90.0,
+    )
+
+    assert res.score <= 2.5
+    assert "severe danger" in res.safety_assessment.lower() or "blocked" in res.safety_assessment.lower()
+    assert any("closure" in r.lower() or "blocked" in r.lower() for r in res.reasons)

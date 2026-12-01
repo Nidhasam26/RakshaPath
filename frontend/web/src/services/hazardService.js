@@ -18,14 +18,15 @@ export function getStatusOverridesKey() {
 
 export const REMOTE_HAZARDS_KEY = 'rakshapath:remote_hazards'
 
-function mapBackendHazard(h) {
+export function mapBackendHazard(h) {
   let lat = 12.9716
   let lng = 77.5946
-  if (h.geometry && h.geometry.type === 'Point' && Array.isArray(h.geometry.coordinates)) {
-    lng = Number(h.geometry.coordinates[0])
-    lat = Number(h.geometry.coordinates[1])
-  } else if (h.geometry && h.geometry.type === 'Polygon' && Array.isArray(h.geometry.coordinates) && h.geometry.coordinates.length > 0) {
-    const ring = h.geometry.coordinates[0]
+  const geom = h.geometry || h.location
+  if (geom && geom.type === 'Point' && Array.isArray(geom.coordinates)) {
+    lng = Number(geom.coordinates[0])
+    lat = Number(geom.coordinates[1])
+  } else if (geom && geom.type === 'Polygon' && Array.isArray(geom.coordinates) && geom.coordinates.length > 0) {
+    const ring = geom.coordinates[0]
     if (ring && ring.length > 0) {
       lng = Number(ring[0][0])
       lat = Number(ring[0][1])
@@ -42,6 +43,44 @@ function mapBackendHazard(h) {
 
   const title = h.description || `${category} reported on route`
 
+  const isDemo = Boolean(
+    h.source?.toLowerCase().includes('demo') ||
+    h.source?.toLowerCase().includes('seed') ||
+    h.source?.toLowerCase().includes('simulat') ||
+    h.verification_status === 'simulated_demo'
+  )
+  let displaySource = 'Real-Time Ingestion Feed'
+  let sourceType = 'live'
+  let isVerified = false
+
+  if (h.source === 'police_verified' || h.verification_status === 'verified_police') {
+    displaySource = 'Verified Police Incident'
+    sourceType = 'police'
+    isVerified = true
+  } else if (h.source?.includes('police') || h.verification_status === 'simulated_demo') {
+    displaySource = 'Police Incident (Simulated)'
+    sourceType = 'police_simulated'
+    isVerified = false
+  } else if (h.source === 'open_meteo' || h.verification_status === 'live_weather') {
+    displaySource = 'Live Weather Alert (Open-Meteo)'
+    sourceType = 'weather'
+    isVerified = true
+  } else if (h.source === 'tomtom' || h.verification_status === 'live_traffic') {
+    displaySource = 'TomTom Real-Time Traffic'
+    sourceType = 'traffic'
+    isVerified = true
+  } else if (h.source === 'user' || h.verification_status === 'unverified_user') {
+    displaySource = 'Community User Report (Unverified)'
+    sourceType = 'user'
+    isVerified = false
+  } else if (isDemo) {
+    displaySource = 'Historical Demonstration Record (Sample)'
+    sourceType = 'demo'
+    isVerified = false
+  } else if (h.source) {
+    displaySource = h.source
+  }
+
   return {
     id: String(h.id),
     title,
@@ -54,29 +93,68 @@ function mapBackendHazard(h) {
     expiresAt: h.expires_at || null,
     status: HAZARD_STATUS.ACTIVE,
     radiusMeters: 300,
-    source: h.source || 'TomTom / Weather Ingestion',
+    source: displaySource,
+    sourceType,
+    isVerified,
+    verificationStatus: h.verification_status || (isVerified ? 'verified' : isDemo ? 'simulated_demo' : 'unverified'),
     userId: 'system',
-    isDemo: false,
+    isDemo,
   }
 }
 
+export const normalizeHazard = mapBackendHazard
+
 export const hazardService = {
   /**
-   * Fetches active hazards from FastAPI backend and caches them locally.
+   * Fetches real-time active hazards from FastAPI backend and caches them locally.
+   * Supports optional PostGIS bounding box ("min_lon,min_lat,max_lon,max_lat"),
+   * hazard type, minimum severity level (1-4), and abort signal.
+   * 
+   * @param {object} [options]
+   * @param {string|Array<number>} [options.bbox]
+   * @param {string} [options.type]
+   * @param {number} [options.min_severity]
+   * @param {AbortSignal} [options.signal]
+   * @returns {Promise<Array>} Normalized frontend hazard objects
    */
-  async fetchRemoteHazards() {
+  async fetchRemoteHazards({ bbox, lat, lon, radius_km, type, min_severity, signal } = {}) {
     if (USE_MOCK) return []
-    try {
-      const res = await apiClient.get('/hazards?active_only=true')
-      if (Array.isArray(res)) {
-        const mapped = res.map(mapBackendHazard)
-        storageService.set(REMOTE_HAZARDS_KEY, mapped)
-        return mapped
-      }
-    } catch (e) {
-      console.warn('Unable to load live backend hazards:', e)
+
+    if (signal?.aborted) {
+      const abortErr = new Error('Request was cancelled.')
+      abortErr.name = 'AbortError'
+      abortErr.isAborted = true
+      throw abortErr
     }
-    return storageService.get(REMOTE_HAZARDS_KEY, [])
+
+    const params = { active_only: true }
+    if (bbox) params.bbox = Array.isArray(bbox) ? bbox.join(',') : bbox
+    if (lat !== undefined && lon !== undefined) {
+      params.lat = lat
+      params.lon = lon
+      if (radius_km) params.radius_km = radius_km
+    }
+    if (type) params.type = type
+    if (min_severity) params.min_severity = min_severity
+
+    const data = await apiClient.get('/hazards', { params, signal })
+    if (!Array.isArray(data)) return []
+    const mapped = data.map(mapBackendHazard).filter(Boolean)
+    storageService.set(REMOTE_HAZARDS_KEY, mapped)
+    return mapped
+  },
+
+  /**
+   * Triggers hazard ingestion on the backend (POST /hazards/ingest).
+   */
+  async triggerIngest({ source, bbox, signal } = {}) {
+    return apiClient.post('/hazards/ingest', null, {
+      params: {
+        ...(source && { source }),
+        ...(bbox && { bbox: Array.isArray(bbox) ? bbox.join(',') : bbox }),
+      },
+      signal,
+    })
   },
 
   /**
@@ -84,16 +162,30 @@ export const hazardService = {
    */
   getRemoteHazards() {
     const list = storageService.get(REMOTE_HAZARDS_KEY, null)
-    if (Array.isArray(list) && list.length > 0) {
+    if (Array.isArray(list)) {
       return list
     }
     // Eagerly trigger background fetch
-    this.fetchRemoteHazards().catch(() => {})
-    return this.getSeedHazards()
+    this.fetchRemoteHazards().catch(() => { })
+    return []
   },
 
   /**
-   * Returns default seeded hazards with status dynamically updated for expiration.
+   * Fetches a single hazard detail by ID from the backend.
+   * 
+   * @param {string} id
+   * @param {object} [options]
+   * @param {AbortSignal} [options.signal]
+   * @returns {Promise<object|null>}
+   */
+  async getRemoteHazardById(id, { signal } = {}) {
+    if (!id) throw new Error('Hazard ID is required.')
+    const data = await apiClient.get(`/hazards/${id}`, { signal })
+    return data ? mapBackendHazard(data) : null
+  },
+
+  /**
+   * Returns default seeded hazards with status dynamically updated for expiration (Mock Mode).
    */
   getSeedHazards() {
     const rawOverrides = storageService.get(getStatusOverridesKey(), {})
@@ -113,7 +205,7 @@ export const hazardService = {
   },
 
   /**
-   * Retrieves user-reported hazards from isolated LocalStorage.
+   * Retrieves user-reported hazards from isolated LocalStorage (Mock Mode).
    * Defensively filters out malformed or corrupt entries.
    */
   getUserHazards(userId) {
@@ -147,12 +239,29 @@ export const hazardService = {
   },
 
   /**
-   * Combines base hazards and user-submitted hazards for the given account.
+   * Combines seeded hazards and user-submitted hazards for the given account.
    */
   getAllHazards(userId) {
     const baseHazards = USE_MOCK ? this.getSeedHazards() : this.getRemoteHazards()
     const userHazards = this.getUserHazards(userId)
     return [...userHazards, ...baseHazards]
+  },
+
+  /**
+   * Asynchronously fetches all active hazards (remote hazards in live mode, seed hazards in mock mode, combined with user reports).
+   * 
+   * @param {string} userId
+   * @param {object} [options]
+   * @param {AbortSignal} [options.signal]
+   * @returns {Promise<Array>}
+   */
+  async getAllHazardsAsync(userId, { signal } = {}) {
+    if (USE_MOCK) {
+      return this.getAllHazards(userId)
+    }
+    const remote = await this.fetchRemoteHazards({ signal })
+    const userHazards = this.getUserHazards(userId)
+    return [...userHazards, ...remote]
   },
 
   /**

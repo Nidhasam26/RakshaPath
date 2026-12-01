@@ -1,4 +1,4 @@
-import { useMemo, useState } from 'react'
+import { useEffect, useMemo, useState } from 'react'
 import { CalendarDays, Check, Clock3, MapPin, Play, Plus, Route, Trash2 } from 'lucide-react'
 import useUserStorage from '../../hooks/useUserStorage'
 import { useTripTracker } from '../../hooks/useTripTracker'
@@ -6,9 +6,16 @@ import ActiveTripTracker from '../../components/trips/ActiveTripTracker'
 import PageHeader from '../../components/PageHeader'
 import { initialTrips } from '../../data/demoData'
 import { isNonEmptyText } from '../../utils/validation'
+import tripService from '../../services/tripService'
+import { USE_MOCK } from '../../config/apiConfig'
 
 function MyTrips() {
-  const [trips, setTrips] = useUserStorage('trips', initialTrips)
+  const [localTrips, setLocalTrips] = useUserStorage('trips', USE_MOCK ? initialTrips : [])
+  const [remoteTrips, setRemoteTrips] = useState(null)
+  const [_isLoading, setIsLoading] = useState(!USE_MOCK)
+  const trips = !USE_MOCK && remoteTrips !== null ? remoteTrips : localTrips
+  const setTrips = !USE_MOCK && remoteTrips !== null ? setRemoteTrips : setLocalTrips
+
   const { activeTrip, startTrip, pauseTrip, resumeTrip, endTrip } = useTripTracker()
   const [showForm, setShowForm] = useState(false)
   const [filter, setFilter] = useState('All trips')
@@ -16,10 +23,55 @@ function MyTrips() {
   const [end, setEnd] = useState('')
   const [error, setError] = useState('')
 
-  const handleStartJourney = (trip) => {
+  useEffect(() => {
+    let active = true
+    if (!USE_MOCK) {
+      setIsLoading(true)
+      tripService
+        .fetchRemoteTrips()
+        .then((data) => {
+          if (active) {
+            const formatted = (Array.isArray(data) ? data : []).map((t) => ({
+              id: String(t.id),
+              start:
+                t.origin_lat && t.origin_lng
+                  ? `${Number(t.origin_lat).toFixed(4)}, ${Number(t.origin_lng).toFixed(4)}`
+                  : 'Origin Point',
+              end: t.destination?.name || 'Destination',
+              destination: t.destination?.name || 'Destination',
+              date: t.started_at
+                ? new Intl.DateTimeFormat(undefined, { dateStyle: 'medium' }).format(
+                    new Date(t.started_at)
+                  )
+                : 'Recent',
+              status:
+                t.status === 'completed'
+                  ? 'Completed'
+                  : t.status === 'active'
+                    ? 'Active'
+                    : 'Planned',
+              ...t,
+            }))
+            setRemoteTrips(formatted)
+            setIsLoading(false)
+          }
+        })
+        .catch((err) => {
+          if (active) {
+            setError(err.message || 'Failed to fetch trips from server.')
+            setIsLoading(false)
+          }
+        })
+    }
+    return () => {
+      active = false
+    }
+  }, [])
+
+  const handleStartJourney = async (trip) => {
     setError('')
     try {
-      startTrip({
+      await startTrip({
         plannedTripId: trip.id,
         start: trip.start,
         end: trip.end || trip.destination,
@@ -109,6 +161,15 @@ function MyTrips() {
           onResume={resumeTrip}
           onEnd={endTrip}
         />
+      )}
+      {error && !showForm && (
+        <div
+          className="notice"
+          role="alert"
+          style={{ marginBottom: 17, borderColor: 'var(--coral)', color: 'var(--coral)' }}
+        >
+          <span>{error}</span>
+        </div>
       )}
       {showForm && (
         <form className="panel panel-pad" onSubmit={createTrip} style={{ marginBottom: 17 }}>
@@ -202,14 +263,14 @@ function MyTrips() {
                 </span>
                 <span className="row-main">
                   <strong>
-                    {trip.start} <span style={{ color: 'var(--lime)' }}>→</span> {trip.end}
+                    {trip.start} <span style={{ color: 'var(--accent)' }}>→</span> {trip.end}
                   </strong>
                   <span>
                     <CalendarDays size={12} style={{ verticalAlign: '-2px', marginRight: 5 }} />
                     {trip.date}
                   </span>
                 </span>
-                <span className={`pill ${trip.status === 'Completed' ? 'pill-mint' : 'pill-lime'}`}>
+                <span className="pill pill-accent">
                   {trip.status}
                 </span>
                 {trip.status === 'Planned' && (
@@ -217,7 +278,7 @@ function MyTrips() {
                     <button
                       className="btn btn-quiet"
                       type="button"
-                      style={{ fontSize: 11, padding: '3px 8px', color: 'var(--mint)' }}
+                      style={{ fontSize: 11, padding: '3px 8px', color: 'var(--accent)' }}
                       title="Start this journey"
                       aria-label={`Start journey to ${trip.destination}`}
                       disabled={Boolean(activeTrip && activeTrip.status === 'Active')}

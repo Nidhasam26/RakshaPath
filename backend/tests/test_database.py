@@ -1,5 +1,5 @@
 import pytest
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 from sqlalchemy import text
 from shapely.geometry import Point, Polygon, LineString
 from geoalchemy2.shape import from_shape
@@ -23,13 +23,13 @@ def test_postgis_extension_enabled(db):
 def test_idempotent_seed_hazards(db):
     """Verify seed script runs twice without duplicating or failing."""
     count_1 = seed_hazards(db)
-    assert count_1 == 5
+    assert count_1 == 6
 
     count_2 = seed_hazards(db)
-    assert count_2 == 5
+    assert count_2 == 6
 
     sample_hazards_count = db.query(Hazard).filter(Hazard.id.like("haz-sample-%")).count()
-    assert sample_hazards_count == 5
+    assert sample_hazards_count == 6
 
     # Check that demo operator was also created
     op = db.query(Operator).filter(Operator.email == "operator@rakshapath.gov.in").first()
@@ -92,7 +92,7 @@ def test_hazard_severity_and_confidence_constraints(db):
         severity=3,
         confidence=0.85,
         source="test",
-        expires_at=datetime.utcnow() + timedelta(hours=2),
+        expires_at=datetime.now(timezone.utc) + timedelta(hours=2),
     )
     db.add(valid_hazard)
     db.commit()
@@ -105,7 +105,7 @@ def test_hazard_severity_and_confidence_constraints(db):
         severity=5,
         confidence=0.85,
         source="test",
-        expires_at=datetime.utcnow() + timedelta(hours=2),
+        expires_at=datetime.now(timezone.utc) + timedelta(hours=2),
     )
     db.add(inv_sev)
     with pytest.raises(Exception):
@@ -120,7 +120,7 @@ def test_hazard_severity_and_confidence_constraints(db):
         severity=2,
         confidence=1.5,
         source="test",
-        expires_at=datetime.utcnow() + timedelta(hours=2),
+        expires_at=datetime.now(timezone.utc) + timedelta(hours=2),
     )
     db.add(inv_conf)
     with pytest.raises(Exception):
@@ -168,7 +168,7 @@ def test_spatial_query_stdwithin_200m_vs_1km(db):
         severity=4,
         confidence=0.9,
         source="test",
-        expires_at=datetime.utcnow() + timedelta(hours=1),
+        expires_at=datetime.now(timezone.utc) + timedelta(hours=1),
     )
     haz_b = Hazard(
         id="haz-far",
@@ -177,7 +177,7 @@ def test_spatial_query_stdwithin_200m_vs_1km(db):
         severity=2,
         confidence=0.8,
         source="test",
-        expires_at=datetime.utcnow() + timedelta(hours=1),
+        expires_at=datetime.now(timezone.utc) + timedelta(hours=1),
     )
     haz_c = Hazard(
         id="haz-polygon",
@@ -186,7 +186,7 @@ def test_spatial_query_stdwithin_200m_vs_1km(db):
         severity=3,
         confidence=0.95,
         source="test",
-        expires_at=datetime.utcnow() + timedelta(hours=1),
+        expires_at=datetime.now(timezone.utc) + timedelta(hours=1),
     )
     db.add_all([haz_a, haz_b, haz_c])
     db.commit()

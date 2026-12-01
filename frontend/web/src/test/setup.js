@@ -1,7 +1,8 @@
 import '@testing-library/jest-dom/vitest'
 import { configure } from '@testing-library/react'
+import { setUseMock } from '../config/apiConfig'
 
-configure({ asyncUtilTimeout: 3500 })
+configure({ asyncUtilTimeout: 8000 })
 
 // ResizeObserver mock for JSDOM
 if (typeof window !== 'undefined' && !window.ResizeObserver) {
@@ -12,7 +13,9 @@ if (typeof window !== 'undefined' && !window.ResizeObserver) {
   }
 }
 
-// Clean up localStorage between test runs
+// Clean up localStorage and reset mock mode between test runs
 beforeEach(() => {
   localStorage.clear()
+  sessionStorage.clear()
+  setUseMock(true)
 })

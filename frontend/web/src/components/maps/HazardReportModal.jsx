@@ -2,13 +2,21 @@ import { useEffect, useState } from 'react'
 import { AlertCircle, MapPin, X } from 'lucide-react'
 import { HAZARD_CATEGORIES, HAZARD_SEVERITIES } from '../../data/hazardData'
 
-export function HazardReportModal({ onClose, onSubmit, defaultCoordinates = [12.9345, 77.6245] }) {
+export function HazardReportModal({ onClose, onSubmit, defaultCoordinates = null }) {
   const [title, setTitle] = useState('')
   const [category, setCategory] = useState(HAZARD_CATEGORIES[0])
   const [severity, setSeverity] = useState(HAZARD_SEVERITIES.MEDIUM)
   const [locationName, setLocationName] = useState('')
-  const [latitude, setLatitude] = useState(defaultCoordinates[0].toFixed(4))
-  const [longitude, setLongitude] = useState(defaultCoordinates[1].toFixed(4))
+  const [latitude, setLatitude] = useState(
+    Array.isArray(defaultCoordinates) && defaultCoordinates.length >= 2 && !isNaN(Number(defaultCoordinates[0]))
+      ? Number(defaultCoordinates[0]).toFixed(4)
+      : ''
+  )
+  const [longitude, setLongitude] = useState(
+    Array.isArray(defaultCoordinates) && defaultCoordinates.length >= 2 && !isNaN(Number(defaultCoordinates[1]))
+      ? Number(defaultCoordinates[1]).toFixed(4)
+      : ''
+  )
   const [description, setDescription] = useState('')
   const [durationHours, setDurationHours] = useState('6')
   const [error, setError] = useState(null)
@@ -81,7 +89,7 @@ export function HazardReportModal({ onClose, onSubmit, defaultCoordinates = [12.
           maxWidth: 500,
           width: '100%',
           position: 'relative',
-          maxHeight: '92vh',
+          maxHeight: 'min(92vh, 92dvh)',
           overflowY: 'auto',
         }}
       >
@@ -187,13 +195,13 @@ export function HazardReportModal({ onClose, onSubmit, defaultCoordinates = [12.
               id="hazard-location-name"
               type="text"
               className="input"
-              placeholder="e.g. Near Indiranagar Metro Pillar 42"
+              placeholder="e.g. Near City Center or Cross Street"
               value={locationName}
               onChange={(e) => setLocationName(e.target.value)}
             />
           </div>
 
-          <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 10 }}>
+          <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(130px, 1fr))', gap: 10 }}>
             <div>
               <label htmlFor="hazard-lat" style={{ display: 'block', fontSize: 11, fontWeight: 600, marginBottom: 4 }}>
                 Latitude *
@@ -203,6 +211,7 @@ export function HazardReportModal({ onClose, onSubmit, defaultCoordinates = [12.
                 type="number"
                 step="0.0001"
                 className="input"
+                placeholder="e.g. 20.5937"
                 value={latitude}
                 onChange={(e) => setLatitude(e.target.value)}
                 required
@@ -217,6 +226,7 @@ export function HazardReportModal({ onClose, onSubmit, defaultCoordinates = [12.
                 type="number"
                 step="0.0001"
                 className="input"
+                placeholder="e.g. 78.9629"
                 value={longitude}
                 onChange={(e) => setLongitude(e.target.value)}
                 required

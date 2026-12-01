@@ -87,3 +87,9 @@ frontend-dashboard-backup/
 **/local.properties
 **/.symlinks/
 **/Pods/
+
+# Local development SSL certificates
+/frontend/web/certs/
+
+# Local verification outputs
+scratch/verification_summary.json

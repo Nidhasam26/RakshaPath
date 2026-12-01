@@ -68,6 +68,11 @@ def start_trip(
     db: Session = Depends(get_db),
 ):
     """Start a new trip with a chosen route and destination."""
+    if current_user.role in ("family", "police", "operator"):
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Only Traveller accounts can create and manage personal trips.",
+        )
     try:
         trip = trip_service.create_trip(db=db, user_id=current_user.id, trip_in=trip_in)
         return format_trip_response(trip)

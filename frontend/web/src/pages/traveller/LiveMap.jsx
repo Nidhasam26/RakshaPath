@@ -1,8 +1,10 @@
-import { useCallback, useMemo, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import {
   AlertTriangle,
   CheckCircle2,
   Filter,
+  LocateFixed,
+  MapPin,
   Plus,
   RefreshCw,
   Route,
@@ -16,12 +18,30 @@ import HazardReportModal from '../../components/maps/HazardReportModal'
 import RoutePlanner from '../../components/navigation/RoutePlanner'
 import { useAuth } from '../../context/useAuth'
 import { useGeolocation } from '../../hooks/useGeolocation'
+import { useTripTracker } from '../../hooks/useTripTracker'
 import { hazardService } from '../../services/hazardService'
+import { USE_MOCK } from '../../config/apiConfig'
 import { HAZARD_CATEGORIES, SEVERITY_COLORS, HAZARD_STATUS } from '../../data/hazardData'
 
 export function LiveMap() {
   const { user } = useAuth()
-  const { location: geoLoc } = useGeolocation()
+  const { startTrip } = useTripTracker()
+  const {
+    location: geoLoc,
+    error: geoError,
+    loading: geoLoading,
+    permissionState,
+    requestLocation,
+    startWatching,
+    isWatching,
+  } = useGeolocation({ autoWatch: true })
+
+  // Auto-request location on mount if not already watching
+  useEffect(() => {
+    if (!geoLoc && !geoLoading && permissionState !== 'denied') {
+      requestLocation()
+    }
+  }, [])
 
   // Role permissions
   const isFamily = user?.role === 'Family'
@@ -29,7 +49,9 @@ export function LiveMap() {
   const canReportHazard = user?.role === 'Traveller' || isPolice
 
   // Hazards state for current user
-  const [hazards, setHazards] = useState(() => hazardService.getAllHazards(user?.id))
+  const [hazards, setHazards] = useState(() => (USE_MOCK ? hazardService.getAllHazards(user?.id) : []))
+  const [hazardError, setHazardError] = useState(null)
+  const [_isLoadingHazards, setIsLoadingHazards] = useState(!USE_MOCK)
   const [selectedHazard, setSelectedHazard] = useState(null)
   const [showReportModal, setShowReportModal] = useState(false)
 
@@ -46,10 +68,87 @@ export function LiveMap() {
   const [statusFilter, setStatusFilter] = useState('All')
   const [searchQuery, setSearchQuery] = useState('')
 
+  const boundsTimerRef = useRef(null)
+  const boundsAbortControllerRef = useRef(null)
+  const hazardsAbortControllerRef = useRef(null)
+
   // Sync hazards
-  const refreshHazards = useCallback(() => {
-    setHazards(hazardService.getAllHazards(user?.id))
-  }, [user?.id])
+  const refreshHazards = useCallback((signal) => {
+    if (USE_MOCK) {
+      setHazards(hazardService.getAllHazards(user?.id))
+      setHazardError(null)
+    } else {
+      setIsLoadingHazards(true)
+      setHazardError(null)
+      hazardService
+        .getAllHazardsAsync(user?.id, { signal })
+        .then((data) => {
+          setHazards(data)
+          setIsLoadingHazards(false)
+        })
+        .catch((err) => {
+          if (err.name === 'AbortError' || err.isAborted || signal?.aborted) return
+          setHazardError(err.message || 'Failed to load hazards from server.')
+          setIsLoadingHazards(false)
+        })
+    }
+  }, [user])
+
+  useEffect(() => {
+    if (!USE_MOCK) {
+      const controller = new AbortController()
+      hazardsAbortControllerRef.current = controller
+      refreshHazards(controller.signal)
+    }
+
+    return () => {
+      if (boundsTimerRef.current) clearTimeout(boundsTimerRef.current)
+      if (boundsAbortControllerRef.current) {
+        boundsAbortControllerRef.current.abort()
+        boundsAbortControllerRef.current = null
+      }
+      if (hazardsAbortControllerRef.current) {
+        hazardsAbortControllerRef.current.abort()
+        hazardsAbortControllerRef.current = null
+      }
+    }
+  }, [refreshHazards])
+
+  const handleBoundsChange = useCallback((bbox) => {
+    if (USE_MOCK) return
+    if (boundsTimerRef.current) clearTimeout(boundsTimerRef.current)
+
+    boundsTimerRef.current = setTimeout(async () => {
+      // Abort previous in-flight request before starting a new viewport query
+      if (boundsAbortControllerRef.current) {
+        boundsAbortControllerRef.current.abort()
+      }
+
+      const controller = new AbortController()
+      boundsAbortControllerRef.current = controller
+
+      try {
+        const data = await hazardService.fetchRemoteHazards({ bbox, signal: controller.signal })
+        // Prevent stale responses from updating hazard state if aborted
+        if (controller.signal.aborted) return
+
+        if (Array.isArray(data)) {
+          setHazards(data)
+          setHazardError(null)
+        }
+      } catch (err) {
+        // Ignore AbortError / cancelled requests without displaying an error banner
+        if (err.name === 'AbortError' || err.isAborted || controller.signal.aborted) {
+          return
+        }
+        setHazardError(err.message || 'Failed to load hazards for viewport.')
+      } finally {
+        if (boundsAbortControllerRef.current === controller) {
+          boundsAbortControllerRef.current = null
+        }
+      }
+    }, 300)
+  }, [])
 
   // Handle new hazard report submission
   const handleAddHazard = (data) => {
@@ -93,7 +192,7 @@ export function LiveMap() {
           onClose={() => setShowReportModal(false)}
           onSubmit={handleAddHazard}
           defaultCoordinates={
-            geoLoc ? [geoLoc.latitude, geoLoc.longitude] : [12.9345, 77.6245]
+            geoLoc ? [geoLoc.latitude, geoLoc.longitude] : null
           }
         />
       )}
@@ -107,15 +206,20 @@ export function LiveMap() {
             {canReportHazard && (
               <button
                 type="button"
-                className="btn btn-primary"
+                className="btn btn-secondary"
                 onClick={() => setShowReportModal(true)}
                 style={{ fontSize: 12, minHeight: 36 }}
+                aria-label="Report Hazard (Demo)"
               >
-                <Plus size={14} /> Report Hazard (Demo)
+                <Plus size={14} /> Report Hazard
               </button>
             )}
-            <span className={`pill ${isFamily ? 'pill-quiet' : 'pill-lime'}`}>
-              {isFamily ? 'READ-ONLY (FAMILY)' : 'DEMO ENVIRONMENT'}
+            <span className={isFamily ? 'pill pill-quiet' : (hazards.some((h) => h.isDemo) ? 'badge-demo' : 'pill pill-accent')}>
+              {isFamily
+                ? 'READ-ONLY (FAMILY)'
+                : hazards.some((h) => h.isDemo)
+                  ? 'DEMO FIXTURES'
+                  : 'LIVE HAZARD MONITORING'}
             </span>
           </div>
         }
@@ -131,13 +235,15 @@ export function LiveMap() {
             </span>
           </div>
           <div className="stat-value">{activeHazardsCount}</div>
-          <div className="stat-foot">Simulated map observations</div>
+          <div className="stat-foot">
+            {hazards.some((h) => h.isDemo) ? 'Simulated observations' : 'Active road & incident reports'}
+          </div>
         </article>
 
         <article className="panel stat-card">
           <div className="stat-top">
             <span>High & Critical Risks</span>
-            <span className="stat-icon" style={{ color: 'var(--coral, #ff6b6b)' }}>
+            <span className="stat-icon" style={{ color: 'var(--danger)' }}>
               <ShieldAlert size={17} />
             </span>
           </div>
@@ -147,8 +253,8 @@ export function LiveMap() {
 
         <article className="panel stat-card">
           <div className="stat-top">
-            <span>{isFamily ? 'Account Mode' : 'Your Demo Reports'}</span>
-            <span className="stat-icon" style={{ color: 'var(--mint, #64e2ba)' }}>
+            <span>{isFamily ? 'Account Mode' : 'Your Submitted Reports'}</span>
+            <span className="stat-icon" style={{ color: 'var(--accent, #2de2b0)' }}>
               <ShieldCheck size={17} />
             </span>
           </div>
@@ -156,6 +262,85 @@ export function LiveMap() {
           <div className="stat-foot">{isFamily ? 'Family monitoring access' : 'Saved locally on this device'}</div>
         </article>
       </section>
+
+      {/* GPS Status Banner */}
+      <div
+        className="panel"
+        style={{
+          padding: '10px 16px',
+          marginBottom: 16,
+          display: 'flex',
+          flexWrap: 'wrap',
+          alignItems: 'center',
+          justifyContent: 'space-between',
+          gap: 12,
+          background: geoLoc ? 'rgba(45, 226, 176, 0.05)' : (geoError ? 'rgba(255, 107, 107, 0.05)' : undefined),
+          borderLeft: geoLoc ? '4px solid var(--accent)' : (geoError ? '4px solid var(--coral)' : undefined),
+        }}
+      >
+        <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
+          <LocateFixed
+            size={18}
+            color={geoLoc ? 'var(--accent)' : (geoError ? 'var(--coral)' : 'var(--muted)')}
+            className={geoLoading ? 'spin' : ''}
+          />
+          <div>
+            <div style={{ fontSize: 13, fontWeight: 600, display: 'flex', alignItems: 'center', gap: 8 }}>
+              {geoLoc ? (
+                <>
+                  <span>Live GPS Position: {geoLoc.coordsText}</span>
+                  {geoLoc.accuracy && (
+                    <span className="pill pill-accent" style={{ fontSize: 10 }}>
+                      Accuracy: ±{geoLoc.accuracy}m
+                    </span>
+                  )}
+                  {isWatching && (
+                    <span className="pill pill-quiet" style={{ fontSize: 10 }}>
+                      Continuous Watch
+                    </span>
+                  )}
+                </>
+              ) : geoLoading ? (
+                <span>Acquiring device GPS position...</span>
+              ) : geoError ? (
+                <span style={{ color: 'var(--coral)' }}>GPS Unavailable: {geoError}</span>
+              ) : (
+                <span>Device location ready. Click below to request GPS.</span>
+              )}
+            </div>
+            {geoLoc?.recordedAt && (
+              <span className="muted" style={{ fontSize: 11 }}>
+                Last updated at {new Date(geoLoc.recordedAt).toLocaleTimeString()}
+              </span>
+            )}
+          </div>
+        </div>
+
+        <div style={{ display: 'flex', gap: 8, alignItems: 'center' }}>
+          <button
+            type="button"
+            className="btn btn-quiet"
+            onClick={() => requestLocation()}
+            disabled={geoLoading}
+            style={{ fontSize: 11, minHeight: 32 }}
+          >
+            <RefreshCw size={12} className={geoLoading ? 'spin' : ''} />
+            {geoLoading ? 'Locating...' : 'Refresh Location'}
+          </button>
+        </div>
+      </div>
+
+      {/* Hazard Fetch Error Notice */}
+      {hazardError && (
+        <div
+          className="notice"
+          role="alert"
+          style={{ marginBottom: 16, borderColor: 'var(--coral)', color: 'var(--coral)' }}
+        >
+          <AlertTriangle size={15} />
+          <span>{hazardError}</span>
+        </div>
+      )}
 
       {/* View Switcher Tabs */}
       <div
@@ -174,7 +359,7 @@ export function LiveMap() {
           type="button"
           role="tab"
           aria-selected={viewMode === 'routes'}
-          className={`btn ${viewMode === 'routes' ? 'btn-primary' : 'btn-quiet'}`}
+          className={`btn ${viewMode === 'routes' ? 'btn-secondary' : 'btn-quiet'}`}
           onClick={() => setViewMode('routes')}
           style={{ minHeight: 40 }}
         >
@@ -184,7 +369,7 @@ export function LiveMap() {
           type="button"
           role="tab"
           aria-selected={viewMode === 'hazards'}
-          className={`btn ${viewMode === 'hazards' ? 'btn-primary' : 'btn-quiet'}`}
+          className={`btn ${viewMode === 'hazards' ? 'btn-secondary' : 'btn-quiet'}`}
           onClick={() => setViewMode('hazards')}
           style={{ minHeight: 40 }}
         >
@@ -196,17 +381,26 @@ export function LiveMap() {
       {viewMode === 'routes' && (
         <div className="grid main-split" style={{ alignItems: 'start', gap: 16 }}>
           {/* Left Column: Interactive Safety Map with Route Overlay */}
-          <div className="panel panel-pad">
+          <div className="panel panel-pad" style={{ borderRadius: 10 }}>
             <div className="panel-head" style={{ marginBottom: 12 }}>
               <div>
-                <h2>Explore your surroundings</h2>
-                <p>Choose a marker for more context. Map pins are not live reports.</p>
+                <h2 style={{ fontSize: 16, fontWeight: 700, margin: 0, color: '#ffffff' }}>Interactive Safety & Road Map</h2>
+                <p style={{ fontSize: 12, color: 'var(--muted)', margin: '4px 0 0' }}>
+                  Real road network routing with live GPS and PostGIS spatial hazard proximity.
+                </p>
               </div>
-              {selectedRoute && (
-                <span className="pill pill-mint" style={{ fontSize: 10 }}>
-                  Active: {selectedRoute.name}
-                </span>
-              )}
+              <div style={{ display: 'flex', gap: 8, alignItems: 'center', flexWrap: 'wrap' }}>
+                {selectedRoute && (
+                  <span className="pill pill-accent" style={{ fontSize: 10 }}>
+                    Active: {selectedRoute.name}
+                  </span>
+                )}
+                {hazards.length === 0 && (
+                  <span className="pill" style={{ fontSize: 10, background: 'rgba(255,255,255,0.05)' }}>
+                    No hazard reports available for this area
+                  </span>
+                )}
+              </div>
             </div>
 
             <SafetyMap
@@ -216,15 +410,20 @@ export function LiveMap() {
               routes={activeRoutes}
               selectedRouteId={selectedRoute?.id}
               onSelectRoute={(r) => setSelectedRoute(r)}
+              onBoundsChange={handleBoundsChange}
               userLocation={geoLoc}
-              height="480px"
+              onRefreshLocation={requestLocation}
+              isLocating={geoLoading}
+              height="520px"
             />
           </div>
 
           {/* Right Column: Route Planner & Comparison Panel */}
-          <div>
+          <div style={{ minWidth: 0 }}>
             <RoutePlanner
               hazards={hazards}
+              userLocation={geoLoc}
+              onStartJourney={startTrip}
               onSelectRoute={(r) => setSelectedRoute(r)}
               selectedRouteId={selectedRoute?.id}
               onRoutesCalculated={(calcRoutes) => {
@@ -266,7 +465,10 @@ export function LiveMap() {
               hazards={filteredHazards}
               selectedHazard={selectedHazard}
               onSelectHazard={(h) => setSelectedHazard(h)}
+              onBoundsChange={handleBoundsChange}
               userLocation={geoLoc}
+              onRefreshLocation={requestLocation}
+              isLocating={geoLoading}
               height="500px"
             />
           </div>
@@ -276,7 +478,7 @@ export function LiveMap() {
             <div className="panel panel-pad">
               <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 12 }}>
                 <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
-                  <Filter size={16} color="var(--lime)" />
+                  <Filter size={16} color="var(--accent)" />
                   <h4 style={{ fontSize: 15, margin: 0 }}>Filter Safety Hazards</h4>
                 </div>
                 <button
@@ -389,7 +591,7 @@ export function LiveMap() {
 
               {filteredHazards.length === 0 ? (
                 <div className="empty-state" style={{ minHeight: 120 }}>
-                  <ShieldCheck size={24} color="var(--mint)" />
+                  <ShieldCheck size={24} color="var(--accent)" />
                   <strong>No matching hazards found</strong>
                   <span style={{ fontSize: 11 }}>Try resetting filters or expanding your search query.</span>
                 </div>
@@ -412,8 +614,8 @@ export function LiveMap() {
                         style={{
                           padding: '10px 14px',
                           borderRadius: 8,
-                          background: isSelected ? 'rgba(198, 243, 106, 0.05)' : 'rgba(255, 255, 255, 0.02)',
-                          border: isSelected ? '1px solid var(--lime)' : '1px solid var(--line)',
+                          background: isSelected ? 'rgba(45, 226, 176, 0.05)' : 'rgba(255, 255, 255, 0.02)',
+                          border: isSelected ? '1px solid var(--accent)' : '1px solid var(--line)',
                           cursor: 'pointer',
                           transition: 'border-color 0.15s ease',
                         }}
@@ -435,8 +637,8 @@ export function LiveMap() {
                             className={`pill ${h.severity === 'Critical'
                               ? 'pill-coral'
                               : h.severity === 'High'
-                                ? 'pill-coral'
-                                : 'pill-lime'
+                                ? 'pill-orange'
+                                : 'pill-accent'
                               }`}
                             style={{ fontSize: 9, padding: '1px 6px', flexShrink: 0 }}
                           >
@@ -467,7 +669,7 @@ export function LiveMap() {
                                 handleResolveHazard(h.id)
                               }}
                             >
-                              <CheckCircle2 size={12} color="var(--mint)" /> Mark as Resolved
+                              <CheckCircle2 size={12} color="var(--accent)" /> Mark as Resolved
                             </button>
                           </div>
                         )}
@@ -481,11 +683,19 @@ export function LiveMap() {
         </div>
       )}
 
-      {/* Global Safety & Mock Data Notice */}
+      {/* Safety & Real-Time Intelligence Notice */}
       <div className="notice" style={{ marginTop: 18 }}>
         <AlertTriangle size={15} />
         <span>
-          <strong>Simulated demonstration intelligence:</strong> Locations, road hazards, safe areas, and estimated route safety scores are illustrative mock data. Live turn-by-turn navigation, official road certifications, and real-time hazard feeds are not enabled.
+          {USE_MOCK ? (
+            <>
+              <strong>Demonstration Mode:</strong> Displaying simulated mock fixtures and offline test data. Connect live backend for real-time police incident feeds and road weather hazards.
+            </>
+          ) : (
+            <>
+              <strong>Platform Safety Advisory:</strong> Road routing is calculated using verified street networks, active police incident dispatches, and real-time weather alerts. Safety scores are automated situational estimates; always observe on-road signs and local authorities.
+            </>
+          )}
         </span>
       </div>
     </div>

@@ -1,3 +1,4 @@
+import json
 import uuid
 import logging
 from datetime import datetime, timezone, timedelta
@@ -11,6 +12,7 @@ from app.models.sos import SOSAlert, SOSRetryQueue
 from app.models.user import User, Contact
 from app.models.trip import Trip
 from app.models.police import PoliceIncident
+from app.models.notification import Notification
 from app.schemas.sos import SOSCreate, SOSResponse
 from app.services.websocket_manager import ws_manager
 
@@ -62,25 +64,42 @@ class SOSService:
 
         lat = sos_in.lat
         lng = sos_in.lng
+        location_source = "gps"
+        location_available = True
 
         if lat is None or lng is None:
             if active_trip and active_trip.last_lat is not None and active_trip.last_lng is not None:
                 lat = active_trip.last_lat
                 lng = active_trip.last_lng
+                location_source = "active_trip"
+                location_available = True
             else:
-                lat = settings.INGESTION_CENTER_LAT
-                lng = settings.INGESTION_CENTER_LON
+                # Never invent city GPS coordinates when browser/device location is denied or unavailable.
+                # Store 0.0 sentinel in NOT NULL float columns and explicitly tag location as unavailable.
+                lat = 0.0
+                lng = 0.0
+                location_source = "unavailable"
+                location_available = False
+
+        base_note = (sos_in.note or "").strip()
+        if not location_available and "[Location unavailable]" not in base_note:
+            resolved_note = f"[Location unavailable] {base_note}".strip()
+        elif sos_in.accuracy_m is not None and f"±{round(sos_in.accuracy_m)}m" not in base_note:
+            resolved_note = f"{base_note} [Accuracy: ±{round(sos_in.accuracy_m)}m]".strip()
+        else:
+            resolved_note = base_note or None
 
         # 2. Create SOS Alert with initial status "prepared"
+        channel_val = "sms" if (sos_in.channel or "").lower() == "sms" else "online"
         sos = SOSAlert(
             id=uuid.uuid4(),
             user_id=user.id,
             trip_id=active_trip.id if active_trip else None,
             lat=lat,
             lng=lng,
-            channel=sos_in.channel or "online",
+            channel=channel_val,
             status="prepared",
-            note=sos_in.note,
+            note=resolved_note,
             idempotency_key=sos_in.idempotency_key,
             created_at=now_utc,
             contacts_notified_count=0,
@@ -88,11 +107,19 @@ class SOSService:
         db.add(sos)
         db.flush()
 
-        # 3. Create Police Incident
+        # 3. Create Police Incident (do not expose private login email; use phone if registered)
         incident_number = f"POL-SOS-{now_utc.strftime('%Y%m%d')}-{uuid.uuid4().hex[:6].upper()}"
+        contact_ident = user.phone if user.phone else "Phone not provided"
+        location_summary = (
+            f"({lat:.5f}, {lng:.5f})"
+            + (f" ±{round(sos_in.accuracy_m)}m" if sos_in.accuracy_m is not None and location_source == "gps" else "")
+            + (" [from active trip]" if location_source == "active_trip" else "")
+            if location_available
+            else "Unavailable (GPS permission denied or unavailable)"
+        )
         desc = (
-            f"EMERGENCY SOS: User {user.name} ({user.phone or user.email}) triggered panic distress alert. "
-            f"Location: ({lat:.5f}, {lng:.5f}). Note: {sos_in.note or 'None'}"
+            f"EMERGENCY SOS: User {user.name} ({contact_ident}) triggered panic distress alert. "
+            f"Location: {location_summary}. Note: {base_note or 'None'}"
         )
         incident = PoliceIncident(
             id=uuid.uuid4(),
@@ -112,6 +139,17 @@ class SOSService:
         db.add(incident)
         db.flush()
 
+        from app.models.police import PoliceIncidentEvent
+        init_event = PoliceIncidentEvent(
+            id=uuid.uuid4(),
+            incident_id=incident.id,
+            event_type="sos_triggered",
+            actor_name=user.name,
+            details=f"SOS panic distress alert triggered. Location: {location_summary}",
+            created_at=now_utc,
+        )
+        db.add(init_event)
+
         # Notify police, user, and family channels in real time
         incident_event_data = {
             "id": str(incident.id),
@@ -119,6 +157,7 @@ class SOSService:
             "incident_number": incident.incident_number,
             "lat": incident.lat,
             "lng": incident.lng,
+            "location_available": location_available,
             "severity": incident.severity,
             "status": incident.status,
             "description": incident.description,
@@ -126,17 +165,32 @@ class SOSService:
             "created_at": incident.created_at.isoformat(),
         }
         ws_manager.broadcast_sync(channel="police", target_id=None, event="incident_created", data=incident_event_data)
-        ws_manager.broadcast_sync(channel="user", target_id=user.id, event="sos_created", data={"sos_id": str(sos.id), "status": sos.status, "lat": lat, "lng": lng})
+        ws_manager.broadcast_sync(
+            channel="user",
+            target_id=user.id,
+            event="sos_created",
+            data={"sos_id": str(sos.id), "status": sos.status, "lat": lat, "lng": lng, "location_available": location_available},
+        )
         if active_trip:
-            ws_manager.broadcast_sync(channel="trip", target_id=active_trip.id, event="sos_alert", data={"sos_id": str(sos.id), "trip_id": str(active_trip.id), "lat": lat, "lng": lng, "note": sos_in.note})
+            ws_manager.broadcast_sync(
+                channel="trip",
+                target_id=active_trip.id,
+                event="sos_alert",
+                data={"sos_id": str(sos.id), "trip_id": str(active_trip.id), "lat": lat, "lng": lng, "location_available": location_available, "note": base_note or None},
+            )
 
         # 4. Notify user's emergency contacts
         contacts = db.query(Contact).filter(Contact.user_id == user.id).all()
+        location_line = (
+            f"Last known location: https://maps.google.com/?q={lat},{lng}"
+            if location_available
+            else "Last known location: Unavailable (GPS coordinates were not available)"
+        )
         sos_message = (
             f"EMERGENCY ALERT: {user.name} has triggered an SOS alert on RakshaPath!\n"
-            f"Last known location: https://maps.google.com/?q={lat},{lng}\n"
+            f"{location_line}\n"
             f"Time: {now_utc.strftime('%Y-%m-%d %H:%M:%S UTC')}\n"
-            f"Note: {sos_in.note or 'No message provided'}"
+            f"Note: {base_note or 'No message provided'}"
         )
 
         if not self.is_twilio_configured():
@@ -205,8 +259,58 @@ class SOSService:
                 sos.status = "sent"
                 sos.failure_reason = "No emergency contacts registered for user"
 
+        # 5. Persist in-app Notification record in PostgreSQL for audit & user alert center
+        notif_data = {
+            "severity": "Critical",
+            "sos_id": str(sos.id),
+            "police_incident_id": str(incident.id),
+            "police_incident_number": incident.incident_number,
+            "status": sos.status,
+            "contacts_total": len(contacts),
+            "contacts_notified_count": sos.contacts_notified_count,
+            "location_available": location_available,
+            "location_source": location_source,
+        }
+        notif_msg = (
+            f"SOS alert recorded ({incident.incident_number}). "
+            + (
+                f"SMS sent to {sos.contacts_notified_count} emergency contact(s)."
+                if sos.status == "sent" and sos.contacts_notified_count > 0
+                else f"SMS queued for {len(contacts)} contact(s) ({sos.failure_reason})."
+                if len(contacts) > 0
+                else "No emergency contacts configured on your account; Police console notified."
+            )
+        )
+        notif = Notification(
+            id=uuid.uuid4(),
+            user_id=user.id,
+            trip_id=sos.trip_id,
+            title="Emergency SOS Recorded",
+            message=notif_msg,
+            type="sos",
+            data=json.dumps(notif_data),
+            is_read=False,
+            created_at=now_utc,
+        )
+        db.add(notif)
+
         db.commit()
         db.refresh(sos)
+
+        ws_manager.broadcast_sync(
+            channel="user",
+            target_id=user.id,
+            event="notification_created",
+            data={
+                "id": str(notif.id),
+                "title": notif.title,
+                "message": notif.message,
+                "type": notif.type,
+                "trip_id": str(sos.trip_id) if sos.trip_id else None,
+                "is_read": notif.is_read,
+                "created_at": notif.created_at.isoformat(),
+            },
+        )
         return sos
 
     def _send_twilio_sms(self, to_phone: str, body: str) -> str:
@@ -239,12 +343,21 @@ class SOSService:
         if reason:
             sos.note = f"{sos.note or ''} [Cancelled: {reason}]".strip()
 
-        # Update linked police incidents
-        db.query(PoliceIncident).filter(PoliceIncident.sos_id == sos.id).update(
+        # Update linked police incidents and pending retry queue records
+        linked_incidents = db.query(PoliceIncident).filter(PoliceIncident.sos_id == sos.id).all()
+        for inc in linked_incidents:
+            inc.status = "resolved"
+            inc.resolved_at = now_utc
+            inc.updated_at = now_utc
+            inc.description = f"{inc.description or ''} (Cancelled by user)".strip()
+
+        db.query(SOSRetryQueue).filter(
+            SOSRetryQueue.sos_id == sos.id,
+            SOSRetryQueue.status == "queued",
+        ).update(
             {
-                PoliceIncident.status: "resolved",
-                PoliceIncident.resolved_at: now_utc,
-                PoliceIncident.description: PoliceIncident.description + " (Cancelled by user)",
+                SOSRetryQueue.status: "cancelled",
+                SOSRetryQueue.updated_at: now_utc,
             },
             synchronize_session=False,
         )
@@ -259,11 +372,94 @@ class SOSService:
             "cancelled_at": now_utc.isoformat(),
             "reason": reason,
         }
-        ws_manager.broadcast_sync(channel="police", target_id=None, event="incident_updated", data={"sos_id": str(sos.id), "status": "resolved", "cancelled": True})
+        for inc in linked_incidents:
+            ws_manager.broadcast_sync(
+                channel="police",
+                target_id=None,
+                event="incident_updated",
+                data={
+                    "id": str(inc.id),
+                    "sos_id": str(sos.id),
+                    "incident_number": inc.incident_number,
+                    "status": "resolved",
+                    "cancelled": True,
+                },
+            )
         ws_manager.broadcast_sync(channel="user", target_id=user_id, event="sos_status_changed", data=cancel_data)
         if sos.trip_id:
             ws_manager.broadcast_sync(channel="trip", target_id=sos.trip_id, event="sos_cancelled", data=cancel_data)
 
+        return sos
+
+    def retry_sos(self, db: Session, sos_id: uuid.UUID, user_id: uuid.UUID) -> SOSAlert:
+        """Retries pending contact SMS notifications for an existing SOS alert owned by user_id."""
+        sos = db.query(SOSAlert).filter(SOSAlert.id == sos_id, SOSAlert.user_id == user_id).first()
+        if not sos:
+            raise ValueError("SOS alert not found or does not belong to user.")
+
+        if sos.status == "cancelled":
+            raise ValueError("Cannot retry a cancelled SOS alert.")
+
+        now_utc = datetime.now(timezone.utc)
+        pending_items = (
+            db.query(SOSRetryQueue)
+            .filter(SOSRetryQueue.sos_id == sos.id, SOSRetryQueue.status.in_(["queued", "failed"]))
+            .all()
+        )
+
+        if not pending_items:
+            return sos
+
+        if not self.is_twilio_configured():
+            for item in pending_items:
+                item.retry_count = (item.retry_count or 0) + 1
+                item.last_error = "Twilio is not configured"
+                item.next_retry_at = now_utc + timedelta(minutes=5)
+                item.updated_at = now_utc
+                if item.retry_count >= item.max_retries:
+                    item.status = "queued"
+            sos.status = "queued"
+            sos.failure_reason = "Twilio is not configured; SMS dispatch remains queued"
+            db.commit()
+            db.refresh(sos)
+            return sos
+
+        sent_count = sos.contacts_notified_count or 0
+        primary_sid = sos.twilio_message_sid
+        last_err = None
+
+        for item in pending_items:
+            if (item.retry_count or 0) >= item.max_retries:
+                item.status = "failed"
+                continue
+            try:
+                sid = self._send_twilio_sms(to_phone=item.phone, body=item.message)
+                item.status = "sent"
+                item.updated_at = now_utc
+                sent_count += 1
+                if not primary_sid:
+                    primary_sid = sid
+            except Exception as sms_err:
+                err_msg = redact_secrets(str(sms_err))
+                last_err = err_msg
+                item.retry_count = (item.retry_count or 0) + 1
+                item.last_error = err_msg
+                item.updated_at = now_utc
+                item.next_retry_at = now_utc + timedelta(minutes=2)
+                if item.retry_count >= item.max_retries:
+                    item.status = "failed"
+
+        sos.contacts_notified_count = sent_count
+        if sent_count > 0:
+            sos.status = "sent"
+            sos.twilio_message_sid = primary_sid
+            sos.failure_reason = None
+        elif last_err:
+            sos.status = "failed"
+            sos.failure_reason = f"SMS retry failed: {last_err}"
+
+        db.commit()
+        db.refresh(sos)
         return sos
 
     def get_user_sos_history(self, db: Session, user_id: uuid.UUID) -> List[SOSAlert]:

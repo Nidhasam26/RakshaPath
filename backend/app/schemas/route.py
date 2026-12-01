@@ -1,4 +1,5 @@
-from typing import List, Optional, Any, Union
+from datetime import datetime
+from typing import List, Optional, Any, Union, Dict
 from pydantic import BaseModel, Field, ConfigDict, model_validator
 from app.schemas.hazard import GeoJSONGeometry
 
@@ -14,6 +15,7 @@ class RouteRequest(BaseModel):
     origin: Coordinates = Field(..., description="Starting point coordinates {lat, lon}")
     destination: Coordinates = Field(..., description="Destination point coordinates {lat, lon}")
     alternatives: int = Field(3, ge=1, le=3, description="Maximum number of alternative routes to request (up to 3)")
+    allow_fallback: bool = Field(False, description="Allow geometric routing fallback if third-party routing provider is unconfigured")
 
     @model_validator(mode="before")
     @classmethod
@@ -41,6 +43,8 @@ class RouteHazardDetail(BaseModel):
     source: str
     distance_to_route_meters: Optional[float] = None
     geometry: Optional[GeoJSONGeometry] = None
+    created_at: Optional[datetime] = None
+    is_stale: bool = False
 
 
 class RouteAlternative(BaseModel):
@@ -54,6 +58,10 @@ class RouteAlternative(BaseModel):
     is_safety_score_estimate: bool = Field(True, description="Safety scores are automated estimates based on detected hazards and reports")
     score_reasons: List[str] = Field(default_factory=list, description="Explanations and factors influencing the safety score")
     is_recommended: bool = False
+    confidence_level: str = "Moderate"
+    monitoring_coverage_pct: float = Field(0.0, ge=0.0, le=100.0)
+    safety_assessment: str = "Unverified"
+    hazard_severity_summary: Dict[str, int] = Field(default_factory=dict)
 
 
 class RouteResponse(BaseModel):

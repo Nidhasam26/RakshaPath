@@ -18,6 +18,9 @@ import Login from './pages/auth/Login'
 import Register from './pages/auth/Register'
 import ForgotPassword from './pages/auth/ForgotPassword'
 import NotFound from './pages/common/NotFound'
+import SafetyModePage from './pages/traveller/SafetyModePage'
+import SharedTripView from './pages/family/SharedTripView'
+import SharedLiveLocationView from './pages/family/SharedLiveLocationView'
 import ProtectedRoute from './components/auth/ProtectedRoute'
 import PublicOnlyRoute from './components/auth/PublicOnlyRoute'
 import ErrorBoundary from './components/common/ErrorBoundary'
@@ -28,6 +31,7 @@ import { useAuth } from './context/useAuth'
 const LiveMap = lazy(() => import('./pages/traveller/LiveMap'))
 const SafePlaces = lazy(() => import('./pages/traveller/SafePlaces'))
 const PoliceDashboard = lazy(() => import('./pages/police/PoliceDashboard'))
+const AdminManagement = lazy(() => import('./pages/admin/AdminManagement'))
 const Notifications = lazy(() => import('./pages/notifications/Notifications'))
 
 function AppRoutes() {
@@ -61,6 +65,14 @@ function AppRoutes() {
             </PublicOnlyRoute>
           }
         />
+        <Route
+          path="/shared/:token"
+          element={<SharedTripView />}
+        />
+        <Route
+          path="/shared-live/:token"
+          element={<SharedLiveLocationView />}
+        />
 
         {/* Protected workspace routes with shared layout */}
         <Route
@@ -76,7 +88,7 @@ function AppRoutes() {
           <Route
             path="/dashboard"
             element={
-              user?.role === 'Police' ? (
+              user?.role === 'Police' || user?.role === 'Admin' || user?.role === 'Operator' ? (
                 <Suspense fallback={<PageSkeleton />}>
                   <PoliceDashboard overview />
                 </Suspense>
@@ -94,6 +106,14 @@ function AppRoutes() {
             }
           />
           <Route
+            path="/safety-mode"
+            element={
+              <ProtectedRoute allowedRoles={['Traveller']}>
+                <SafetyModePage />
+              </ProtectedRoute>
+            }
+          />
+          <Route
             path="/trips"
             element={
               <ProtectedRoute allowedRoles={['Traveller']}>
@@ -105,7 +125,23 @@ function AppRoutes() {
             path="/family"
             element={
               <ProtectedRoute allowedRoles={['Traveller', 'Family']}>
-                <FamilySharing />
+                <FamilySharing section="trips" />
+              </ProtectedRoute>
+            }
+          />
+          <Route
+            path="/family/travellers"
+            element={
+              <ProtectedRoute allowedRoles={['Family']}>
+                <FamilySharing section="travellers" />
+              </ProtectedRoute>
+            }
+          />
+          <Route
+            path="/family/alerts"
+            element={
+              <ProtectedRoute allowedRoles={['Family']}>
+                <FamilySharing section="alerts" />
               </ProtectedRoute>
             }
           />
@@ -147,9 +183,39 @@ function AppRoutes() {
           <Route
             path="/police"
             element={
-              <ProtectedRoute allowedRoles={['Police']}>
+              <ProtectedRoute allowedRoles={['Police', 'Admin', 'Operator']}>
                 <Suspense fallback={<PageSkeleton />}>
                   <PoliceDashboard />
+                </Suspense>
+              </ProtectedRoute>
+            }
+          />
+          <Route
+            path="/admin/accounts"
+            element={
+              <ProtectedRoute allowedBackendRoles={['admin']}>
+                <Suspense fallback={<PageSkeleton />}>
+                  <AdminManagement section="accounts" />
+                </Suspense>
+              </ProtectedRoute>
+            }
+          />
+          <Route
+            path="/admin/police-accounts"
+            element={
+              <ProtectedRoute allowedBackendRoles={['admin']}>
+                <Suspense fallback={<PageSkeleton />}>
+                  <AdminManagement section="police" />
+                </Suspense>
+              </ProtectedRoute>
+            }
+          />
+          <Route
+            path="/admin/audit-logs"
+            element={
+              <ProtectedRoute allowedBackendRoles={['admin']}>
+                <Suspense fallback={<PageSkeleton />}>
+                  <AdminManagement section="audit" />
                 </Suspense>
               </ProtectedRoute>
             }
@@ -166,15 +232,15 @@ function AppRoutes() {
 function App() {
   const inRouter = useInRouterContext()
 
-  if (!inRouter) {
-    return (
-      <BrowserRouter>
-        <AppRoutes />
-      </BrowserRouter>
-    )
+  if (inRouter) {
+    return <AppRoutes />
   }
 
-  return <AppRoutes />
+  return (
+    <BrowserRouter>
+      <AppRoutes />
+    </BrowserRouter>
+  )
 }
 
 export default App

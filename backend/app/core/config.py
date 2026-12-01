@@ -28,6 +28,37 @@ DEFAULT_CORS_ORIGINS: List[str] = [
     "http://10.0.2.2:8000",
 ]
 
+DEFAULT_OVERPASS_ENDPOINTS: List[str] = [
+    "https://overpass-api.de/api/interpreter",
+    "https://lz4.overpass-api.de/api/interpreter",
+    "https://overpass.kumi.systems/api/interpreter",
+    "https://overpass.private.coffee/api/interpreter",
+]
+
+
+def parse_endpoints_value(v: Any) -> List[str]:
+    """Parse list of endpoints from comma-separated string, JSON list, or list."""
+    if v is None:
+        return list(DEFAULT_OVERPASS_ENDPOINTS)
+    if isinstance(v, list):
+        cleaned = [str(item).strip() for item in v if str(item).strip()]
+        return cleaned if cleaned else list(DEFAULT_OVERPASS_ENDPOINTS)
+    if isinstance(v, str):
+        v = v.strip()
+        if not v:
+            return list(DEFAULT_OVERPASS_ENDPOINTS)
+        if v.startswith("[") and v.endswith("]"):
+            try:
+                parsed = json.loads(v)
+                if isinstance(parsed, list):
+                    cleaned = [str(item).strip() for item in parsed if str(item).strip()]
+                    return cleaned if cleaned else list(DEFAULT_OVERPASS_ENDPOINTS)
+            except Exception:
+                pass
+        cleaned = [item.strip() for item in v.split(",") if item.strip()]
+        return cleaned if cleaned else list(DEFAULT_OVERPASS_ENDPOINTS)
+    return list(DEFAULT_OVERPASS_ENDPOINTS)
+
 
 def parse_admin_emails_value(v: Any) -> List[str]:
     """Parse ADMIN_EMAILS from comma-separated string, JSON list, or list."""
@@ -143,6 +174,10 @@ class Settings(BaseSettings):
     FIREBASE_CREDENTIALS_PATH: str = ""
     FIREBASE_PROJECT_ID: str = ""
 
+    # Safe Places & POI Discovery Config
+    OVERPASS_ENDPOINTS: Union[str, List[str]] = DEFAULT_OVERPASS_ENDPOINTS
+    NOMINATIM_BASE_URL: str = "https://nominatim.openstreetmap.org"
+
     # Ingestion & Matching Config
     INGESTION_CENTER_LAT: float = 12.9716
     INGESTION_CENTER_LON: float = 77.5946
@@ -185,6 +220,11 @@ class Settings(BaseSettings):
     @classmethod
     def validate_admin_emails(cls, v: Any) -> List[str]:
         return parse_admin_emails_value(v)
+
+    @field_validator("OVERPASS_ENDPOINTS", mode="before")
+    @classmethod
+    def validate_overpass_endpoints(cls, v: Any) -> List[str]:
+        return parse_endpoints_value(v)
 
     @field_validator("DATABASE_URL", mode="before")
     @classmethod

@@ -1,5 +1,6 @@
 import { describe, it, expect, beforeEach, vi } from 'vitest'
 import { render, screen, fireEvent, waitFor } from '@testing-library/react'
+import { MemoryRouter } from 'react-router-dom'
 import {
   hashPassword,
   hashPasswordPBKDF2,
@@ -454,9 +455,11 @@ describe('Phase 1: Component Validations & Flow Integration', () => {
     unmount()
 
     render(
-      <AuthProvider>
-        <FamilySharing />
-      </AuthProvider>
+      <MemoryRouter>
+        <AuthProvider>
+          <FamilySharing />
+        </AuthProvider>
+      </MemoryRouter>
     )
 
     const familySwitch = screen.getByRole('switch')
@@ -476,6 +479,7 @@ describe('Phase 1: Component Validations & Flow Integration', () => {
     fireEvent.click(screen.getByRole('link', { name: /create an account/i }))
     fireEvent.change(screen.getByLabelText(/full name/i), { target: { value: 'User Alpha' } })
     fireEvent.change(screen.getByLabelText(/email address/i), { target: { value: 'alpha@example.com' } })
+    fireEvent.change(screen.getByLabelText(/phone number/i), { target: { value: '9876543210' } })
     fireEvent.change(screen.getByLabelText(/^password/i), { target: { value: 'alphapassword123' } })
     fireEvent.change(screen.getByLabelText(/confirm password/i), { target: { value: 'alphapassword123' } })
     fireEvent.click(screen.getByRole('button', { name: /create account/i }))
@@ -509,6 +513,7 @@ describe('Phase 1: Component Validations & Flow Integration', () => {
     fireEvent.click(screen.getByRole('link', { name: /create an account/i }))
     fireEvent.change(screen.getByLabelText(/full name/i), { target: { value: 'User Beta' } })
     fireEvent.change(screen.getByLabelText(/email address/i), { target: { value: 'beta@example.com' } })
+    fireEvent.change(screen.getByLabelText(/phone number/i), { target: { value: '9876543211' } })
     fireEvent.change(screen.getByLabelText(/^password/i), { target: { value: 'betapassword123' } })
     fireEvent.change(screen.getByLabelText(/confirm password/i), { target: { value: 'betapassword123' } })
     fireEvent.click(screen.getByRole('button', { name: /create account/i }))

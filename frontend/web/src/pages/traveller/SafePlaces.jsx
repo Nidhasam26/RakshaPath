@@ -1,22 +1,28 @@
-import { useState, useMemo } from 'react'
+import { useState, useEffect, useMemo } from 'react'
 import {
   Compass,
+  Crosshair,
   HeartPulse,
   Hospital,
   Info,
+  LocateFixed,
   MapPin,
   Navigation,
   Phone,
+  RefreshCw,
   Search,
   Shield,
   ShieldCheck,
   Siren,
   Train,
 } from 'lucide-react'
-import { MapContainer, TileLayer, CircleMarker, Popup } from 'react-leaflet'
+import { MapContainer, TileLayer, CircleMarker, Circle, Popup } from 'react-leaflet'
 import PageHeader from '../../components/PageHeader'
 import safePlacesService from '../../services/safePlacesService'
 import { SAFE_PLACE_CATEGORIES } from '../../data/safePlacesData'
+import { USE_MOCK } from '../../config/apiConfig'
+import { useGeolocation } from '../../hooks/useGeolocation'
+import { tokens } from '../../theme/tokens'
 import 'leaflet/dist/leaflet.css'
 
 const CATEGORY_ICONS = {
@@ -27,27 +33,75 @@ const CATEGORY_ICONS = {
 }
 
 const CATEGORY_COLORS = {
-  [SAFE_PLACE_CATEGORIES.HOSPITAL]: '#ff777c',
-  [SAFE_PLACE_CATEGORIES.POLICE]: '#4facfe',
-  [SAFE_PLACE_CATEGORIES.PHARMACY]: '#64e2ba',
-  [SAFE_PLACE_CATEGORIES.TRANSIT]: '#c6f36a',
+  [SAFE_PLACE_CATEGORIES.HOSPITAL]: tokens.info,
+  [SAFE_PLACE_CATEGORIES.POLICE]: tokens.info,
+  [SAFE_PLACE_CATEGORIES.PHARMACY]: tokens.accent,
+  [SAFE_PLACE_CATEGORIES.TRANSIT]: tokens.accent,
 }
 
-const DEFAULT_MAP_CENTER = [12.95, 77.63]
+const DEFAULT_MAP_CENTER = [20.0, 0.0]
 
 function SafePlaces() {
   const [selectedCategory, setSelectedCategory] = useState(SAFE_PLACE_CATEGORIES.ALL)
   const [searchQuery, setSearchQuery] = useState('')
   const [selectedPlaceId, setSelectedPlaceId] = useState(null)
+  const [places, setPlaces] = useState(() => safePlacesService.getSafePlaces())
+  const [isLoading, setIsLoading] = useState(!USE_MOCK)
+  const [error, setError] = useState(null)
 
-  const places = safePlacesService.getSafePlaces()
+  const {
+    location: geoLoc,
+    error: geoError,
+    loading: geoLoading,
+    permissionState,
+    requestLocation,
+  } = useGeolocation({ autoWatch: true })
+
+  // Request browser location on mount
+  useEffect(() => {
+    if (!geoLoc && !geoLoading && permissionState !== 'denied') {
+      requestLocation()
+    }
+  }, [])
+
+  // When GPS location is acquired or refreshed, fetch real nearby safe places for user's actual position
+  useEffect(() => {
+    if (USE_MOCK) return
+    if (!geoLoc?.latitude || !geoLoc?.longitude) return
+
+    let isMounted = true
+    setIsLoading(true)
+    setError(null)
+
+    safePlacesService.fetchNearbySafePlaces({ lat: geoLoc.latitude, lng: geoLoc.longitude, radius: 5000 })
+      .then((data) => {
+        if (isMounted && Array.isArray(data)) {
+          setPlaces(data)
+        }
+      })
+      .catch((err) => {
+        if (isMounted) setError(err.message || 'Failed to fetch nearby safe places for your location.')
+      })
+      .finally(() => {
+        if (isMounted) setIsLoading(false)
+      })
+
+    return () => { isMounted = false }
+  }, [geoLoc?.latitude, geoLoc?.longitude])
 
   const filteredPlaces = useMemo(() => {
-    return safePlacesService.filterSafePlaces({
-      category: selectedCategory,
-      search: searchQuery,
+    const query = searchQuery.trim().toLowerCase()
+    return places.filter((place) => {
+      const matchCategory =
+        selectedCategory === SAFE_PLACE_CATEGORIES.ALL || place.category === selectedCategory
+      const matchSearch =
+        !query ||
+        place.name.toLowerCase().includes(query) ||
+        place.address?.toLowerCase().includes(query) ||
+        place.detail?.toLowerCase().includes(query)
+      return matchCategory && matchSearch
     })
-  }, [selectedCategory, searchQuery])
+  }, [places, selectedCategory, searchQuery])
 
   const selectedPlace = useMemo(() => {
     return places.find((p) => p.id === selectedPlaceId) || filteredPlaces[0] || null
@@ -57,8 +111,11 @@ function SafePlaces() {
     if (selectedPlace && selectedPlace.coords) {
       return selectedPlace.coords
     }
+    if (geoLoc?.latitude && geoLoc?.longitude) {
+      return [geoLoc.latitude, geoLoc.longitude]
+    }
     return DEFAULT_MAP_CENTER
-  }, [selectedPlace])
+  }, [selectedPlace, geoLoc])
 
   return (
     <>
@@ -67,16 +124,76 @@ function SafePlaces() {
         title="Nearby Safe Places"
         description="Directory of nearby emergency safe havens, medical posts, 24/7 pharmacies and transit shelters (Demonstration Sample Data)."
         action={
-          <span className="pill pill-lime">
+          <span className="badge-demo">
             <Compass size={12} /> SIMULATED DIRECTORY
           </span>
         }
       />
 
+      {/* Live GPS Status & Refresh Control */}
+      <div
+        className="panel"
+        style={{
+          padding: '10px 16px',
+          marginBottom: 16,
+          display: 'flex',
+          flexWrap: 'wrap',
+          alignItems: 'center',
+          justifyContent: 'space-between',
+          gap: 12,
+          background: geoLoc ? 'rgba(45, 226, 176, 0.05)' : (geoError ? 'rgba(255, 107, 107, 0.05)' : undefined),
+          borderLeft: geoLoc ? '4px solid var(--accent)' : (geoError ? '4px solid var(--coral)' : undefined),
+        }}
+      >
+        <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
+          <LocateFixed
+            size={18}
+            color={geoLoc ? 'var(--accent)' : (geoError ? 'var(--coral)' : 'var(--muted)')}
+            className={geoLoading ? 'spin' : ''}
+          />
+          <div>
+            <div style={{ fontSize: 13, fontWeight: 600, display: 'flex', alignItems: 'center', gap: 8 }}>
+              {geoLoc ? (
+                <>
+                  <span>Searching near your GPS position ({geoLoc.coordsText})</span>
+                  {geoLoc.accuracy && (
+                    <span className="pill pill-accent" style={{ fontSize: 10 }}>
+                      Accuracy: ±{geoLoc.accuracy}m
+                    </span>
+                  )}
+                </>
+              ) : geoLoading ? (
+                <span>Acquiring device GPS position to find closest safe places...</span>
+              ) : geoError ? (
+                <span style={{ color: 'var(--coral)' }}>GPS Unavailable: {geoError}</span>
+              ) : (
+                <span>GPS not initialized. Click below to locate safe places near you.</span>
+              )}
+            </div>
+            <span className="muted" style={{ fontSize: 11 }}>
+              {geoLoc
+                ? `Showing safe places within 5km radius of your actual coordinates.`
+                : 'Using demonstration locations. Enable GPS to search near your actual location.'}
+            </span>
+          </div>
+        </div>
+
+        <button
+          type="button"
+          className="btn btn-quiet"
+          onClick={() => requestLocation()}
+          disabled={geoLoading}
+          style={{ fontSize: 11, minHeight: 32 }}
+        >
+          <RefreshCw size={12} className={geoLoading ? 'spin' : ''} />
+          {geoLoading ? 'Locating...' : 'Refresh GPS'}
+        </button>
+      </div>
+
       {/* Overview Hero Banner */}
       <section className="panel" style={{ padding: '16px 20px', marginBottom: 16 }}>
         <div className="eyebrow" style={{ display: 'flex', alignItems: 'center', gap: 6, margin: '0 0 6px' }}>
-          <ShieldCheck size={14} color="var(--mint)" /> COMMUNITY PROTECTION NETWORK (DEMO)
+          <ShieldCheck size={14} color="var(--accent)" /> COMMUNITY PROTECTION NETWORK (DEMO)
         </div>
         <h2 style={{ fontSize: 'clamp(18px, 2.5vw, 24px)', fontWeight: 600, margin: '0 0 6px' }}>
           Locate immediate sanctuary, medical care and emergency authorities.
@@ -166,7 +283,7 @@ function SafePlaces() {
           ) : (
             filteredPlaces.map((place) => {
               const Icon = CATEGORY_ICONS[place.category] || Shield
-              const color = CATEGORY_COLORS[place.category] || '#64e2ba'
+              const color = CATEGORY_COLORS[place.category] || tokens.accent
               const isSelected = selectedPlace?.id === place.id
 
               return (
@@ -175,7 +292,7 @@ function SafePlaces() {
                   className="panel panel-pad"
                   style={{
                     borderLeft: `4px solid ${color}`,
-                    background: isSelected ? 'rgba(198, 243, 106, 0.04)' : undefined,
+                    background: isSelected ? 'rgba(45, 226, 176, 0.05)' : undefined,
                     cursor: 'pointer',
                     transition: 'all 0.2s ease',
                   }}
@@ -225,7 +342,7 @@ function SafePlaces() {
                     </div>
 
                     <div style={{ textAlign: 'right', whiteSpace: 'nowrap' }}>
-                      <strong style={{ fontSize: 14, color: 'var(--lime)', display: 'block' }}>
+                      <strong style={{ fontSize: 14, color: 'var(--accent)', display: 'block' }}>
                         {place.distanceKm} km
                       </strong>
                       <span className="muted" style={{ fontSize: 10 }}>approx distance</span>
@@ -269,17 +386,19 @@ function SafePlaces() {
           <article className="panel panel-pad" style={{ padding: 0, overflow: 'hidden' }}>
             <div style={{ padding: '12px 16px', borderBottom: '1px solid var(--line)' }}>
               <h3 style={{ fontSize: 14, margin: 0, display: 'flex', alignItems: 'center', gap: 6 }}>
-                <MapPin size={15} color="var(--lime)" /> Safe Haven Geographic Plottings
+                <MapPin size={15} color="var(--accent)" /> Safe Haven Geographic Plottings
               </h3>
               <span className="muted" style={{ fontSize: 11 }}>
-                Plotted reference sanctuary locations in Bangalore central corridor.
+                {geoLoc?.latitude || selectedPlace?.coords
+                  ? 'Plotted reference sanctuary locations.'
+                  : 'Location not detected — enable GPS or search/select a safe place to view on map.'}
               </span>
             </div>
 
             <div style={{ height: 320, width: '100%', position: 'relative' }}>
               <MapContainer
                 center={mapCenter}
-                zoom={13}
+                zoom={geoLoc?.latitude || selectedPlace?.coords ? 13 : 2}
                 scrollWheelZoom={false}
                 style={{ height: '100%', width: '100%' }}
                 aria-label="Safe Places Map"
@@ -289,8 +408,49 @@ function SafePlaces() {
                   url="https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png"
                 />
 
+                {/* User Live GPS Marker on Safe Places Map */}
+                {geoLoc?.latitude && geoLoc?.longitude && (
+                  <>
+                    <CircleMarker
+                      center={[geoLoc.latitude, geoLoc.longitude]}
+                      radius={9}
+                      pathOptions={{
+                        color: '#ffffff',
+                        fillColor: tokens.accent,
+                        fillOpacity: 1,
+                        weight: 3,
+                      }}
+                    >
+                      <Popup>
+                        <div style={{ color: '#080b10', fontSize: 12 }}>
+                          <strong style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+                            <Crosshair size={13} color={tokens.accent} /> Your Current GPS Position
+                          </strong>
+                          <div style={{ fontSize: 10, color: '#555555', marginTop: 2 }}>{geoLoc.coordsText}</div>
+                          {geoLoc.accuracy && (
+                            <div style={{ fontSize: 10, color: 'var(--accent)', marginTop: 2 }}>
+                              Accuracy: ±{geoLoc.accuracy}m
+                            </div>
+                          )}
+                        </div>
+                      </Popup>
+                    </CircleMarker>
+                    <Circle
+                      center={[geoLoc.latitude, geoLoc.longitude]}
+                      radius={geoLoc.accuracy ? Math.max(geoLoc.accuracy, 20) : 100}
+                      pathOptions={{
+                        color: tokens.accent,
+                        fillColor: tokens.accent,
+                        fillOpacity: 0.12,
+                        weight: 1,
+                        dashArray: '4, 6',
+                      }}
+                    />
+                  </>
+                )}
+
                 {filteredPlaces.map((p) => {
-                  const color = CATEGORY_COLORS[p.category] || '#64e2ba'
+                  const color = CATEGORY_COLORS[p.category] || tokens.accent
                   const isCurrent = selectedPlace?.id === p.id
 
                   return (
@@ -329,7 +489,7 @@ function SafePlaces() {
           {selectedPlace && (
             <article className="panel panel-pad" style={{ background: 'rgba(255, 255, 255, 0.02)' }}>
               <div style={{ display: 'flex', alignItems: 'center', gap: 8, marginBottom: 8 }}>
-                <span className="pill pill-lime" style={{ fontSize: 9 }}>
+                <span className="pill pill-accent" style={{ fontSize: 9 }}>
                   SELECTED SANCTUARY
                 </span>
                 <span className="muted" style={{ fontSize: 11 }}>

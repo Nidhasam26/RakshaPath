@@ -1,5 +1,4 @@
-from datetime import datetime, timedelta
-from typing import Optional
+from datetime import datetime, timedelta, timezone
 from fastapi import APIRouter, Depends, HTTPException, status
 from sqlalchemy.orm import Session
 from sqlalchemy import or_
@@ -21,6 +20,7 @@ from app.schemas.auth import (
     ResetPasswordRequest,
     UserResponse,
     UserUpdate,
+    ChangePasswordRequest,
     TokenResponse,
 )
 
@@ -34,6 +34,9 @@ def _build_user_response(user: User) -> UserResponse:
         email=user.email,
         phone=user.phone,
         role=user.role,
+        is_active=bool(getattr(user, "is_active", True)),
+        badge_number=getattr(user, "badge_number", None),
+        station=getattr(user, "station", None),
         push_token=user.push_token,
         created_at=user.created_at,
     )
@@ -43,7 +46,7 @@ def _build_user_response(user: User) -> UserResponse:
     "/auth/register",
     response_model=TokenResponse,
     status_code=status.HTTP_201_CREATED,
-    summary="Register a new user account",
+    summary="Register a new Traveller or Family Guardian account",
 )
 @router.post(
     "/register",
@@ -55,7 +58,30 @@ def register(
     payload: UserRegister,
     db: Session = Depends(get_db),
 ):
-    """Register a new user with email and/or phone number and password."""
+    """Register a new user or family guardian account. Rejects public police/operator/admin registration."""
+    requested_role = (payload.role or "user").strip().lower()
+    is_configured_admin = bool(
+        payload.email and payload.email.lower() in [e.lower() for e in settings.ADMIN_EMAILS]
+    )
+
+    if requested_role in ("police", "operator"):
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Police and operator accounts cannot be created through public registration.",
+        )
+
+    if requested_role == "admin" and not is_configured_admin:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Administrator accounts cannot be created through public registration.",
+        )
+
+    if requested_role not in ("user", "traveller", "family", "admin"):
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Invalid account role requested.",
+        )
+
     if payload.email:
         existing_email = db.query(User).filter(User.email == payload.email).first()
         if existing_email:
@@ -74,11 +100,12 @@ def register(
 
     hashed_pw = hash_password(payload.password)
 
-    # Security: Ignore role field from public registration. Always default to "user".
-    # Only grant "admin" if the registered email is explicitly listed in ADMIN_EMAILS.
-    user_role = "user"
-    if payload.email and payload.email.lower() in [e.lower() for e in settings.ADMIN_EMAILS]:
+    if is_configured_admin:
         user_role = "admin"
+    elif requested_role == "family":
+        user_role = "family"
+    else:
+        user_role = "user"
 
     user = User(
         name=payload.name,
@@ -86,6 +113,7 @@ def register(
         phone=payload.phone,
         password_hash=hashed_pw,
         role=user_role,
+        is_active=True,
     )
     db.add(user)
     db.commit()
@@ -132,6 +160,12 @@ def login(
             headers={"WWW-Authenticate": "Bearer"},
         )
 
+    if hasattr(user, "is_active") and not user.is_active:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Account has been deactivated. Please contact an administrator.",
+        )
+
     token = create_access_token(
         data={"sub": str(user.id), "role": user.role, "name": user.name}
     )
@@ -160,7 +194,7 @@ def forgot_password(
         .first()
     )
 
-    if not user:
+    if not user or (hasattr(user, "is_active") and not user.is_active):
         return ForgotPasswordResponse(
             message="If an account matches that identifier, password reset instructions have been issued.",
             reset_token=None,
@@ -168,7 +202,7 @@ def forgot_password(
 
     token = generate_reset_token()
     user.reset_token = token
-    user.reset_token_expires_at = datetime.utcnow() + timedelta(hours=1)
+    user.reset_token_expires_at = datetime.now(timezone.utc) + timedelta(hours=1)
     db.commit()
 
     return ForgotPasswordResponse(
@@ -189,10 +223,17 @@ def reset_password(
     """Reset account password using the provided reset token."""
     user = db.query(User).filter(User.reset_token == payload.reset_token).first()
 
-    if not user or not user.reset_token_expires_at or user.reset_token_expires_at < datetime.utcnow():
+    exp = user.reset_token_expires_at.replace(tzinfo=timezone.utc) if (user and user.reset_token_expires_at and user.reset_token_expires_at.tzinfo is None) else (user.reset_token_expires_at if user else None)
+    if not user or not user.reset_token_expires_at or exp < datetime.now(timezone.utc):
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
             detail="Invalid or expired password reset token.",
+        )
+
+    if hasattr(user, "is_active") and not user.is_active:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Account has been deactivated.",
         )
 
     user.password_hash = hash_password(payload.new_password)
@@ -208,6 +249,12 @@ def reset_password(
     response_model=UserResponse,
     status_code=status.HTTP_200_OK,
     summary="Get current authenticated user profile",
+)
+@router.get(
+    "/users/me",
+    response_model=UserResponse,
+    status_code=status.HTTP_200_OK,
+    summary="Get current user details",
 )
 @router.get(
     "/auth/me",
@@ -228,6 +275,18 @@ def get_me(
     status_code=status.HTTP_200_OK,
     summary="Update current authenticated user profile",
 )
+@router.patch(
+    "/me",
+    response_model=UserResponse,
+    status_code=status.HTTP_200_OK,
+    summary="Patch current user profile",
+)
+@router.patch(
+    "/users/me",
+    response_model=UserResponse,
+    status_code=status.HTTP_200_OK,
+    summary="Update user details",
+)
 @router.put(
     "/auth/me",
     response_model=UserResponse,
@@ -239,24 +298,32 @@ def update_me(
     current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ):
-    """Update profile fields for the currently logged-in user."""
+    """Update profile fields for the currently logged-in user. Role changes are forbidden."""
+    if payload.role is not None:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Users cannot modify their own role.",
+        )
+
     if payload.email is not None and payload.email != current_user.email:
-        duplicate = db.query(User).filter(User.email == payload.email, User.id != current_user.id).first()
-        if duplicate:
-            raise HTTPException(
-                status_code=status.HTTP_400_BAD_REQUEST,
-                detail="That email address is already in use.",
-            )
-        current_user.email = payload.email
+        if payload.email:
+            duplicate = db.query(User).filter(User.email == payload.email, User.id != current_user.id).first()
+            if duplicate:
+                raise HTTPException(
+                    status_code=status.HTTP_400_BAD_REQUEST,
+                    detail="That email address is already in use.",
+                )
+        current_user.email = payload.email or current_user.email
 
     if payload.phone is not None and payload.phone != current_user.phone:
-        duplicate = db.query(User).filter(User.phone == payload.phone, User.id != current_user.id).first()
-        if duplicate:
-            raise HTTPException(
-                status_code=status.HTTP_400_BAD_REQUEST,
-                detail="That phone number is already in use.",
-            )
-        current_user.phone = payload.phone
+        if payload.phone:
+            duplicate = db.query(User).filter(User.phone == payload.phone, User.id != current_user.id).first()
+            if duplicate:
+                raise HTTPException(
+                    status_code=status.HTTP_400_BAD_REQUEST,
+                    detail="That phone number is already in use.",
+                )
+        current_user.phone = payload.phone or current_user.phone
 
     if payload.name is not None:
         current_user.name = payload.name
@@ -268,3 +335,32 @@ def update_me(
     db.refresh(current_user)
     return _build_user_response(current_user)
 
+
+@router.post(
+    "/users/me/change-password",
+    status_code=status.HTTP_200_OK,
+    summary="Change account password",
+)
+@router.post(
+    "/auth/change-password",
+    status_code=status.HTTP_200_OK,
+    include_in_schema=False,
+)
+def change_password(
+    payload: ChangePasswordRequest,
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    """Safely change account password by verifying the current password."""
+    if not verify_password(payload.current_password, current_user.password_hash):
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Current password is incorrect.",
+        )
+
+    current_user.password_hash = hash_password(payload.new_password)
+    current_user.reset_token = None
+    current_user.reset_token_expires_at = None
+    db.commit()
+
+    return {"message": "Password changed successfully."}

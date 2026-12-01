@@ -10,14 +10,14 @@ export function useNotifications() {
     notificationService.getNotifications(userId)
   )
 
-  const refresh = useCallback(() => {
-    setNotifications(notificationService.getNotifications(userId))
+  const refresh = useCallback((options) => {
+    setNotifications(notificationService.getNotifications(userId, options))
   }, [userId])
 
   useEffect(() => {
     const handleUpdate = (e) => {
       if (!e.detail || e.detail.userId === userId || !userId) {
-        refresh()
+        refresh({ skipRemoteSync: Boolean(e.detail?.fromRemoteSync) })
       }
     }
 

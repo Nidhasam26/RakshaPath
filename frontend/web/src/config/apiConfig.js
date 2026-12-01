@@ -5,7 +5,7 @@
  * Never exposes backend secrets, database connection strings, or private keys.
  */
 
-const DEFAULT_DEV_API_URL = 'http://localhost:8000'
+const DEFAULT_DEV_API_URL = 'http://localhost:8001'
 const DEFAULT_TIMEOUT_MS = 15000
 export const TOKEN_STORAGE_KEY = 'rakshapath_jwt_token'
 
@@ -129,6 +129,51 @@ export function buildApiUrl(endpoint, params) {
   return url
 }
 
+/**
+ * Constructs a fully qualified WebSocket URL (ws:// or wss://) appropriate for the environment.
+ * 
+ * 1. Checks VITE_WS_BASE_URL first.
+ * 2. If API_BASE_URL starts with http:// or https://:
+ *    - http:// -> ws://
+ *    - https:// -> wss://
+ * 3. If API_BASE_URL is relative/empty or running in a browser:
+ *    - Uses window.location.host
+ *    - If window.location.protocol === 'https:', uses wss://, otherwise ws://
+ * 4. Serializes query params.
+ */
+export function buildWebSocketUrl(endpoint, params) {
+  const cleanEndpoint = endpoint ? (endpoint.startsWith('/') ? endpoint : `/${endpoint}`) : ''
+  const envWsUrl = import.meta.env?.VITE_WS_BASE_URL
+
+  let baseWsUrl = ''
+  if (envWsUrl && typeof envWsUrl === 'string' && envWsUrl.trim()) {
+    baseWsUrl = envWsUrl.trim().replace(/\/+$/, '')
+  } else if (API_BASE_URL && (API_BASE_URL.startsWith('http://') || API_BASE_URL.startsWith('https://'))) {
+    baseWsUrl = API_BASE_URL.replace(/^http:\/\//i, 'ws://').replace(/^https:\/\//i, 'wss://')
+  } else if (typeof window !== 'undefined' && window.location?.host) {
+    const wsProto = window.location.protocol === 'https:' ? 'wss:' : 'ws:'
+    baseWsUrl = `${wsProto}//${window.location.host}`
+  } else {
+    baseWsUrl = 'ws://localhost:8001'
+  }
+
+  let url = `${baseWsUrl}${cleanEndpoint}`
+  if (params && typeof params === 'object') {
+    const searchParams = new URLSearchParams()
+    Object.entries(params).forEach(([key, val]) => {
+      if (val !== undefined && val !== null && val !== '') {
+        searchParams.append(key, String(val))
+      }
+    })
+    const qs = searchParams.toString()
+    if (qs) {
+      url += (url.includes('?') ? '&' : '?') + qs
+    }
+  }
+
+  return url
+}
+
 export const apiConfig = {
   API_BASE_URL,
   USE_MOCK,
@@ -137,6 +182,7 @@ export const apiConfig = {
   API_TIMEOUT,
   TOKEN_STORAGE_KEY,
   buildApiUrl,
+  buildWebSocketUrl,
   normalizeApiUrl,
   validateApiUrl,
 }

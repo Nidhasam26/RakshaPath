@@ -2,7 +2,7 @@ import storageService from './storageService'
 import { POLICE_ALERTS_KEY } from './mockApi'
 import { demoPoliceAlerts } from '../data/demoData'
 import { notificationService, NOTIFICATION_TYPES } from './notificationService'
-import { USE_MOCK } from '../config/apiConfig'
+import { isMockEnabled } from '../config/apiConfig'
 import { apiRequest } from './apiClient'
 
 export const SOS_STATUS = {
@@ -18,21 +18,107 @@ export function getUserSosHistoryKey(userId) {
   return userId ? `rakshapath:${userId}:sos_history` : 'rakshapath:guest:sos_history'
 }
 
+/**
+ * Maps a FastAPI SOSResponse object to the frontend SOS alert model,
+ * preserving honest status lifecycle rules (never claiming Delivery Confirmed
+ * unless backend explicitly confirms delivery).
+ */
+export function mapRemoteSosAlert(remote, clientLocation = null) {
+  if (!remote) return null
+
+  const rawStatus = String(remote.status || 'queued').toLowerCase()
+  let displayStatus = SOS_STATUS.QUEUED
+  if (rawStatus === 'prepared') {
+    displayStatus = SOS_STATUS.PREPARED
+  } else if (rawStatus === 'queued') {
+    displayStatus = SOS_STATUS.QUEUED
+  } else if (rawStatus === 'sent') {
+    displayStatus = SOS_STATUS.SENT
+  } else if (rawStatus === 'delivery_confirmed') {
+    displayStatus = SOS_STATUS.DELIVERY_CONFIRMED
+  } else if (rawStatus === 'failed') {
+    displayStatus = SOS_STATUS.FAILED
+  } else if (rawStatus === 'cancelled') {
+    displayStatus = SOS_STATUS.CANCELLED
+  }
+
+  const noteStr = remote.note || ''
+  const isLocUnavailable =
+    remote.location_available === false ||
+    (Number(remote.lat) === 0 && Number(remote.lng) === 0 && noteStr.includes('[Location unavailable]'))
+
+  let resolvedLocation
+  if (isLocUnavailable) {
+    resolvedLocation = {
+      available: false,
+      coordsText: 'Location unavailable (no GPS coordinates attached)',
+      detail: clientLocation?.detail || 'GPS permission denied or device fix unavailable.',
+    }
+  } else {
+    const lat = Number(remote.lat)
+    const lng = Number(remote.lng)
+    const sourceLabel = remote.location_source === 'active_trip' ? ' (from active trip)' : ''
+    resolvedLocation = {
+      available: true,
+      latitude: lat,
+      longitude: lng,
+      accuracy: clientLocation?.accuracy ?? null,
+      recordedAt: clientLocation?.recordedAt || remote.created_at,
+      coordsText: `${lat.toFixed(4)}° N, ${lng.toFixed(4)}° E${sourceLabel}`,
+      source: remote.location_source || 'gps',
+    }
+  }
+
+  const createdDate = remote.created_at ? new Date(remote.created_at) : new Date()
+  const totalContacts =
+    (Number(remote.contacts_notified_count) || 0) + (Number(remote.queued_contacts_count) || 0)
+
+  return {
+    id: String(remote.id),
+    remoteId: String(remote.id),
+    idempotencyKey: remote.idempotency_key || null,
+    status: displayStatus,
+    backendStatus: rawStatus,
+    failureReason: remote.failure_reason || null,
+    policeIncidentId: remote.police_incident_id ? String(remote.police_incident_id) : null,
+    policeIncidentNumber: remote.police_incident_number || null,
+    contactsNotifiedCount: Number(remote.contacts_notified_count) || 0,
+    queuedContactsCount: Number(remote.queued_contacts_count) || 0,
+    contactsCount: totalContacts,
+    timestamp: createdDate.toISOString(),
+    displayTime: `${createdDate.toLocaleDateString()} ${createdDate.toLocaleTimeString([], {
+      hour: '2-digit',
+      minute: '2-digit',
+      second: '2-digit',
+    })}`,
+    cancelledAt: remote.cancelled_at || null,
+    note: remote.note || null,
+    isOffline: false,
+    pendingBackendSync: false,
+    location: resolvedLocation,
+  }
+}
+
 export const sosService = {
+  mapRemoteSosAlert,
+
   getHistory(userId) {
     const key = getUserSosHistoryKey(userId)
     return storageService.get(key, [])
   },
 
   /**
-   * Adds or updates a user SOS history record.
-   * If an item with the same ID already exists (e.g. status update or retry),
-   * it updates the existing entry to prevent duplicate history records.
+   * Adds or updates a user SOS history record in user-namespaced storage.
+   * Deduplicates by alert id or idempotencyKey so retries never create duplicate entries.
    */
   addHistoryItem(userId, item) {
     const key = getUserSosHistoryKey(userId)
     const current = this.getHistory(userId)
-    const existingIndex = current.findIndex((h) => h.id === item.id)
+    const existingIndex = current.findIndex(
+      (h) =>
+        h.id === item.id ||
+        (item.idempotencyKey && h.idempotencyKey && h.idempotencyKey === item.idempotencyKey)
+    )
 
     let updated
     if (existingIndex >= 0) {
@@ -43,82 +129,98 @@ export const sosService = {
     }
 
     storageService.set(key, updated)
-
-    // When live backend is enabled, send real SOS alert to FastAPI
-    if (!USE_MOCK && (item.status === SOS_STATUS.QUEUED || item.status === SOS_STATUS.PREPARED)) {
-      this.triggerRemoteSos({
-        lat: item.location?.latitude,
-        lng: item.location?.longitude,
-        note: item.location?.coordsText || item.detail || 'Emergency SOS',
-      }).then((remoteAlert) => {
-        if (remoteAlert) {
-          const fresh = this.getHistory(userId)
-          const idx = fresh.findIndex((h) => h.id === item.id)
-          if (idx >= 0) {
-            fresh[idx] = {
-              ...fresh[idx],
-              remoteId: remoteAlert.id,
-              policeIncidentNumber: remoteAlert.police_incident_number,
-              backendStatus: remoteAlert.status,
-              failureReason: remoteAlert.failure_reason,
-            }
-            storageService.set(key, fresh)
-          }
-        }
-      }).catch((err) => {
-        console.warn('Could not dispatch real SOS to backend:', err)
-      })
-    }
-
     return updated
   },
 
   /**
-   * Triggers real backend SOS alert via POST /sos.
+   * Triggers a real authenticated backend SOS alert via POST /sos.
    */
-  async triggerRemoteSos({ lat, lng, note, channel = 'online' } = {}) {
+  async triggerRemoteSos({
+    lat = null,
+    lng = null,
+    accuracy = null,
+    recordedAt = null,
+    note = '',
+    channel = 'online',
+    idempotencyKey = null,
+  } = {}) {
+    const hasCoords =
+      typeof lat === 'number' &&
+      typeof lng === 'number' &&
+      Number.isFinite(lat) &&
+      Number.isFinite(lng)
+
+    const headers = {}
+    if (idempotencyKey) {
+      headers['X-Idempotency-Key'] = idempotencyKey
+    }
+
+    return await apiRequest('/sos', {
+      method: 'POST',
+      headers,
+      body: {
+        lat: hasCoords ? lat : null,
+        lng: hasCoords ? lng : null,
+        ...(typeof accuracy === 'number' && Number.isFinite(accuracy) && { accuracy_m: accuracy }),
+        ...(recordedAt && { recorded_at: recordedAt }),
+        note: note || 'Emergency distress trigger',
+        channel,
+        ...(idempotencyKey && { idempotency_key: idempotencyKey }),
+      },
+    })
+  },
+
+  /**
+   * Retries pending contact notifications for an existing backend SOS alert via POST /sos/{id}/retry.
+   * Falls back to GET /sos/{id} if running against an un-reloaded backend instance.
+   */
+  async retryRemoteSos(sosId) {
     try {
-      const res = await apiRequest('/sos', {
+      return await apiRequest(`/sos/${sosId}/retry`, {
         method: 'POST',
-        body: {
-          lat: typeof lat === 'number' ? lat : null,
-          lng: typeof lng === 'number' ? lng : null,
-          note: note || 'Emergency distress trigger',
-          channel,
-        },
       })
-      return res
     } catch (err) {
-      console.error('Remote SOS trigger error:', err)
+      if (err?.status === 404) {
+        return await apiRequest(`/sos/${sosId}`)
+      }
       throw err
     }
   },
 
   /**
-   * Cancels real backend SOS alert via POST /sos/{id}/cancel.
+   * Cancels an active backend SOS alert via POST /sos/{id}/cancel.
    */
   async cancelRemoteSos(sosId, reason = 'Cancelled by user') {
-    try {
-      return await apiRequest(`/sos/${sosId}/cancel`, {
-        method: 'POST',
-        body: { reason },
-      })
-    } catch (err) {
-      console.error('Remote SOS cancel error:', err)
-      throw err
-    }
+    return await apiRequest(`/sos/${sosId}/cancel`, {
+      method: 'POST',
+      body: { reason },
+    })
   },
 
   /**
-   * Fetches real user SOS history from GET /sos.
+   * Fetches real user SOS history from GET /sos and caches in user storage.
    */
-  async fetchRemoteHistory() {
-    try {
-      return await apiRequest('/sos')
-    } catch (err) {
-      console.warn('Could not fetch remote SOS history:', err)
-      return []
+  async fetchRemoteHistory(userId) {
+    if (isMockEnabled()) {
+      return this.getHistory(userId)
     }
+    const data = await apiRequest('/sos')
+    if (Array.isArray(data)) {
+      const mapped = data.map((item) => mapRemoteSosAlert(item))
+      if (userId) {
+        storageService.set(getUserSosHistoryKey(userId), mapped)
+      }
+      return mapped
+    }
+    return []
+  },
+
+  /**
+   * Fetches single SOS detail from GET /sos/{id}.
+   */
+  async fetchRemoteSosDetail(sosId) {
+    const data = await apiRequest(`/sos/${sosId}`)
+    return mapRemoteSosAlert(data)
   },
 
   clearHistory(userId) {
@@ -127,12 +229,12 @@ export const sosService = {
   },
 
   /**
-   * Dispatches the simulated SOS alert into the shared Police Dashboard store.
-   * Ensures idempotency: updates existing incident if alert ID already exists,
-   * avoiding duplicate alerts upon retries.
-   * Protects private user credentials by only sharing necessary simulated data.
+   * Dispatches the simulated SOS alert into the shared Police Dashboard store (mock mode only).
+   * Ensures idempotency and privacy safeguards.
    */
   dispatchToPoliceFeed(alert, user) {
+    if (!isMockEnabled()) return null
+
     const currentAlerts = storageService.get(POLICE_ALERTS_KEY, demoPoliceAlerts)
     const alertId = alert.id || `SOS-${Date.now().toString().slice(-4)}`
     const existingIndex = currentAlerts.findIndex((a) => a.id === alertId)
@@ -145,9 +247,9 @@ export const sosService = {
       status: 'New',
       severity: alert.severity || 'Critical',
       category: 'SOS Emergency',
-      coords: alert.location?.coordinates || [12.9345, 77.6245],
+      coords: alert.location?.coordinates || null,
+      hasCoordinates: Boolean(alert.location?.coordinates),
       detail: `Simulated SOS alert triggered (${alert.status || 'Sent (simulated)'}). ${alert.contactsCount || 0} emergency contacts queued for demo notification.`,
-      // Privacy safeguard: do not expose private user account email or raw keys
       phone: '+91 98765 43210 (Demo Contact)',
       isSimulatedSos: true,
       timestamp: alert.timestamp || new Date().toISOString(),
@@ -170,7 +272,6 @@ export const sosService = {
 
     storageService.set(POLICE_ALERTS_KEY, updated)
 
-    // Notify user of SOS dispatch status
     notificationService.addNotification(user?.id, {
       type: NOTIFICATION_TYPES.SOS,
       title: 'Emergency SOS Alert Queued',

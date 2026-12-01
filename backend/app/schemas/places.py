@@ -23,3 +23,4 @@ class NearbyPlacesResponse(BaseModel):
     count: int
     source: str = "openstreetmap_overpass"
     cached: bool = False
+    is_stale: bool = False

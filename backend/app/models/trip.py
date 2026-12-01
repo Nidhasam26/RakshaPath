@@ -5,7 +5,7 @@ from sqlalchemy.dialects.postgresql import UUID
 from sqlalchemy.orm import relationship
 from geoalchemy2 import Geometry
 
-from app.db.session import Base
+from app.db.session import Base, utcnow
 
 
 class Trip(Base):
@@ -15,9 +15,9 @@ class Trip(Base):
     user_id = Column(UUID(as_uuid=True), ForeignKey("users.id", ondelete="CASCADE"), nullable=False, index=True)
     route = Column(Geometry(geometry_type="LINESTRING", srid=4326, spatial_index=True), nullable=False)
     status = Column(String(32), default="active", nullable=False, index=True)
-    started_at = Column(DateTime, default=datetime.utcnow, nullable=False)
+    started_at = Column(DateTime, default=utcnow, nullable=False)
     ended_at = Column(DateTime, nullable=True)
-    last_seen_at = Column(DateTime, default=datetime.utcnow, nullable=False)
+    last_seen_at = Column(DateTime, default=utcnow, nullable=False)
     last_lat = Column(Float, nullable=True)
     last_lng = Column(Float, nullable=True)
 
@@ -52,7 +52,7 @@ class TripLocation(Base):
     lat = Column(Float, nullable=False)
     lng = Column(Float, nullable=False)
     speed_mps = Column(Float, nullable=True)
-    recorded_at = Column(DateTime, default=datetime.utcnow, nullable=False, index=True)
+    recorded_at = Column(DateTime, default=utcnow, nullable=False, index=True)
     location = Column(Geometry(geometry_type="POINT", srid=4326, spatial_index=True), nullable=True)
 
     trip = relationship("Trip", back_populates="locations")
@@ -66,6 +66,6 @@ class TripShare(Base):
     token_hash = Column(String(64), unique=True, nullable=False, index=True)
     expires_at = Column(DateTime, nullable=False)
     is_revoked = Column(Boolean, default=False, nullable=False)
-    created_at = Column(DateTime, default=datetime.utcnow, nullable=False)
+    created_at = Column(DateTime, default=utcnow, nullable=False)
 
     trip = relationship("Trip", back_populates="shares")

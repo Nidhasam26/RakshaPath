@@ -384,7 +384,8 @@ def test_ingestion_failure_drill(db):
     """Simulate connector network failure and verify logging to hazard_sources_log."""
     service = HazardIngestionService()
 
-    with patch.object(service.connectors["tomtom"], "fetch_hazards", side_effect=Exception("Connection timed out")):
+    with patch.object(service.connectors["tomtom"], "is_configured", return_value=True), \
+         patch.object(service.connectors["tomtom"], "fetch_hazards", side_effect=Exception("Connection timed out")):
         summary = service.ingest_all(db, sources=["tomtom"])
         assert summary.status == "completed"
         assert summary.hazards_ingested == 0

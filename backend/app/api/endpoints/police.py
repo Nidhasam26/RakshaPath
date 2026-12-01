@@ -14,6 +14,12 @@ from app.schemas.police import (
     PoliceAnalyticsResponse,
     PoliceAssignRequest,
     PoliceAcknowledgeRequest,
+    PoliceInvestigateRequest,
+    PoliceResolveRequest,
+    PoliceReopenRequest,
+    PoliceIncidentEventResponse,
+    PoliceIncidentReportResponse,
+    TravellerSafetyOverviewResponse,
 )
 from app.services.police_service import police_service
 from app.services.websocket_manager import ws_manager
@@ -34,7 +40,7 @@ def list_incidents(
     severity: Optional[str] = Query(None, description="Filter by severity (low, medium, high, critical)"),
     limit: int = Query(50, ge=1, le=100),
     offset: int = Query(0, ge=0),
-    operator: User = Depends(require_role("operator", "admin")),
+    operator: User = Depends(require_role("operator", "admin", "police")),
     db: Session = Depends(get_db),
 ):
     """
@@ -55,7 +61,7 @@ def list_incidents(
 )
 def get_incident(
     incident_id: uuid.UUID,
-    operator: User = Depends(require_role("operator", "admin")),
+    operator: User = Depends(require_role("operator", "admin", "police")),
     db: Session = Depends(get_db),
 ):
     incident = police_service.get_incident_by_id(db, incident_id=incident_id)
@@ -73,7 +79,7 @@ def get_incident(
 def update_status(
     incident_id: uuid.UUID,
     status_in: PoliceStatusUpdate,
-    operator: User = Depends(require_role("operator", "admin")),
+    operator: User = Depends(require_role("operator", "admin", "police")),
     db: Session = Depends(get_db),
 ):
     """
@@ -96,7 +102,7 @@ def update_status(
 def acknowledge_incident(
     incident_id: uuid.UUID,
     ack_in: Optional[PoliceAcknowledgeRequest] = None,
-    operator: User = Depends(require_role("operator", "admin")),
+    operator: User = Depends(require_role("operator", "admin", "police")),
     db: Session = Depends(get_db),
 ):
     """Marks incident status as acknowledged with timestamp and operator record."""
@@ -116,7 +122,7 @@ def acknowledge_incident(
 def assign_incident(
     incident_id: uuid.UUID,
     assign_in: PoliceAssignRequest,
-    operator: User = Depends(require_role("operator", "admin")),
+    operator: User = Depends(require_role("operator", "admin", "police")),
     db: Session = Depends(get_db),
 ):
     """Assigns incident to designated officer and advances status to in_progress."""
@@ -127,13 +133,142 @@ def assign_incident(
 
 
 @router.get(
+    "/police/travellers-overview",
+    response_model=TravellerSafetyOverviewResponse,
+    status_code=status.HTTP_200_OK,
+    summary="Get platform-wide safety overview and traveller safety roster (Police/Admin only)",
+)
+def get_travellers_overview(
+    operator: User = Depends(require_role("operator", "admin", "police")),
+    db: Session = Depends(get_db),
+):
+    """
+    Returns actual counts for registered travellers, active journeys, active SOS alerts,
+    open incidents, resolved incidents, and currently active live location sharing sessions.
+    Provides explicit safety statuses per traveller:
+    - SOS Active
+    - Incident Open
+    - Location Sharing Active
+    - Location Unavailable
+    - No Active Alert
+    """
+    return police_service.get_traveller_safety_overview(db)
+
+
+@router.get(
+    "/police/incidents/{incident_id}/timeline",
+    response_model=List[PoliceIncidentEventResponse],
+    status_code=status.HTTP_200_OK,
+    summary="Get chronological incident history and audit events (Police/Admin only)",
+)
+def get_incident_timeline(
+    incident_id: uuid.UUID,
+    operator: User = Depends(require_role("operator", "admin", "police")),
+    db: Session = Depends(get_db),
+):
+    incident = police_service.get_incident_by_id(db, incident_id=incident_id)
+    if not incident:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Police incident not found.")
+    return incident.events or []
+
+
+@router.post(
+    "/police/incidents/{incident_id}/investigate",
+    response_model=PoliceIncidentResponse,
+    status_code=status.HTTP_200_OK,
+    summary="Record investigation notes and advance status to under_investigation (Police/Admin only)",
+)
+def investigate_incident(
+    incident_id: uuid.UUID,
+    investigate_in: PoliceInvestigateRequest,
+    operator: User = Depends(require_role("operator", "admin", "police")),
+    db: Session = Depends(get_db),
+):
+    try:
+        officer = investigate_in.assigned_officer or operator.name or operator.email
+        return police_service.investigate_incident(
+            db,
+            incident_id=incident_id,
+            investigation_notes=investigate_in.investigation_notes,
+            assigned_officer=officer,
+        )
+    except ValueError as e:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(e))
+
+
+@router.post(
+    "/police/incidents/{incident_id}/resolve",
+    response_model=PoliceIncidentResponse,
+    status_code=status.HTTP_200_OK,
+    summary="Resolve police incident with resolution notes and completion timestamp (Police/Admin only)",
+)
+def resolve_incident(
+    incident_id: uuid.UUID,
+    resolve_in: PoliceResolveRequest,
+    operator: User = Depends(require_role("operator", "admin", "police")),
+    db: Session = Depends(get_db),
+):
+    try:
+        officer = resolve_in.resolved_by or operator.name or operator.email
+        return police_service.resolve_incident(
+            db,
+            incident_id=incident_id,
+            resolution_notes=resolve_in.resolution_notes,
+            resolved_by=officer,
+        )
+    except ValueError as e:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(e))
+
+
+@router.post(
+    "/police/incidents/{incident_id}/reopen",
+    response_model=PoliceIncidentResponse,
+    status_code=status.HTTP_200_OK,
+    summary="Reopen previously resolved police incident (Police/Admin only)",
+)
+def reopen_incident(
+    incident_id: uuid.UUID,
+    reopen_in: PoliceReopenRequest,
+    operator: User = Depends(require_role("operator", "admin", "police")),
+    db: Session = Depends(get_db),
+):
+    try:
+        officer = reopen_in.reopened_by or operator.name or operator.email
+        return police_service.reopen_incident(
+            db,
+            incident_id=incident_id,
+            reopen_reason=reopen_in.reopen_reason,
+            reopened_by=officer,
+        )
+    except ValueError as e:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(e))
+
+
+@router.get(
+    "/police/incidents/{incident_id}/report",
+    response_model=PoliceIncidentReportResponse,
+    status_code=status.HTTP_200_OK,
+    summary="Generate complete incident report with timeline and resolution details (Police/Admin only)",
+)
+def get_incident_report(
+    incident_id: uuid.UUID,
+    operator: User = Depends(require_role("operator", "admin", "police")),
+    db: Session = Depends(get_db),
+):
+    report = police_service.get_incident_report(db, incident_id=incident_id)
+    if not report:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Police incident not found.")
+    return report
+
+
+@router.get(
     "/police/analytics",
     response_model=PoliceAnalyticsResponse,
     status_code=status.HTTP_200_OK,
     summary="Get aggregate police dispatch and incident analytics (Operator/Admin only)",
 )
 def get_analytics(
-    operator: User = Depends(require_role("operator", "admin")),
+    operator: User = Depends(require_role("operator", "admin", "police")),
     db: Session = Depends(get_db),
 ):
     """Returns total, active, resolved, severity distribution, status breakdown, and response times."""
@@ -180,8 +315,8 @@ async def police_websocket(
     import app.db.session
     with app.db.session.SessionLocal() as db:
         user = db.query(User).filter(User.id == uuid.UUID(user_id_str)).first()
-        if not user or user.role not in ("operator", "admin", "police"):
-            logger.warning(f"Police WebSocket connection rejected: user {user_id_str} is not an operator or admin.")
+        if not user or user.role not in ("operator", "admin", "police") or (hasattr(user, "is_active") and not user.is_active):
+            logger.warning(f"Police WebSocket connection rejected: user {user_id_str} is unauthorized or deactivated.")
             await websocket.close(code=status.WS_1008_POLICY_VIOLATION)
             return
 

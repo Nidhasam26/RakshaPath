@@ -2,37 +2,60 @@ import { useMemo } from 'react'
 import { MapContainer, TileLayer, CircleMarker, Popup } from 'react-leaflet'
 import { Siren } from 'lucide-react'
 import 'leaflet/dist/leaflet.css'
+import { tokens } from '../../theme/tokens'
 
 const SEVERITY_COLORS = {
-  Critical: '#ff4d4d',
-  High: '#ff8c42',
-  Medium: '#ffc66d',
-  Low: '#4facfe',
+  Critical: tokens.danger,
+  High: tokens.orange,
+  Medium: tokens.amber,
+  Low: tokens.info,
 }
 
-const DEFAULT_CENTER = [12.955, 77.63] // Central Bangalore corridor
+const NEUTRAL_WORLD_CENTER = [20.0, 0.0]
 
 function getIncidentCoords(item) {
-  if (Array.isArray(item.coords) && item.coords.length === 2 && !isNaN(item.coords[0])) {
-    return item.coords
+  if (!item) return null
+  if (Array.isArray(item.coords) && item.coords.length === 2 && !isNaN(Number(item.coords[0])) && !isNaN(Number(item.coords[1]))) {
+    return [Number(item.coords[0]), Number(item.coords[1])]
   }
-  const loc = (item.location || '').toLowerCase()
-  if (loc.includes('koramangala')) return [12.9345, 77.6245]
-  if (loc.includes('indiranagar')) return [12.9719, 77.6412]
-  if (loc.includes('mg road')) return [12.9754, 77.6067]
-  if (loc.includes('silk board')) return [12.9175, 77.6231]
-  if (loc.includes('whitefield')) return [12.9863, 77.7342]
-  return [12.945 + (item.id?.charCodeAt(item.id.length - 1) % 10) * 0.005, 77.62 + (item.id?.charCodeAt(item.id.length - 2) % 10) * 0.005]
+  if (item.lat != null && item.lng != null && !isNaN(Number(item.lat)) && !isNaN(Number(item.lng))) {
+    return [Number(item.lat), Number(item.lng)]
+  }
+  if (item.latitude != null && item.longitude != null && !isNaN(Number(item.latitude)) && !isNaN(Number(item.longitude))) {
+    return [Number(item.latitude), Number(item.longitude)]
+  }
+  return null
 }
 
 export function PoliceIncidentMap({ incidents = [], selectedIncidentId, onSelectIncident, height = '360px' }) {
   const mappedIncidents = useMemo(() => {
-    return incidents.map((item) => ({
-      ...item,
-      resolvedCoords: getIncidentCoords(item),
-      resolvedSeverity: item.severity || (item.category === 'Hazard Report' ? 'Medium' : 'Critical'),
-    }))
+    return incidents
+      .map((item) => {
+        const coords = getIncidentCoords(item)
+        if (!coords) return null
+        return {
+          ...item,
+          resolvedCoords: coords,
+          resolvedSeverity: item.severity || (item.category === 'Hazard Report' ? 'Medium' : 'Critical'),
+        }
+      })
+      .filter(Boolean)
   }, [incidents])
+
+  const mapCenter = useMemo(() => {
+    if (selectedIncidentId) {
+      const selected = mappedIncidents.find((i) => i.id === selectedIncidentId)
+      if (selected?.resolvedCoords) return selected.resolvedCoords
+    }
+    if (mappedIncidents.length > 0) {
+      const sumLat = mappedIncidents.reduce((sum, i) => sum + i.resolvedCoords[0], 0)
+      const sumLng = mappedIncidents.reduce((sum, i) => sum + i.resolvedCoords[1], 0)
+      return [sumLat / mappedIncidents.length, sumLng / mappedIncidents.length]
+    }
+    return NEUTRAL_WORLD_CENTER
+  }, [mappedIncidents, selectedIncidentId])
+
+  const mapZoom = mappedIncidents.length > 0 ? 12 : 2
 
   return (
     <div
@@ -42,8 +65,8 @@ export function PoliceIncidentMap({ incidents = [], selectedIncidentId, onSelect
       style={{ position: 'relative', minHeight: height, borderRadius: 10, overflow: 'hidden' }}
     >
       <MapContainer
-        center={DEFAULT_CENTER}
-        zoom={12}
+        center={mapCenter}
+        zoom={mapZoom}
         scrollWheelZoom={false}
         aria-label="Police incident map"
         style={{ height: '100%', minHeight: height, width: '100%' }}
@@ -107,17 +130,35 @@ export function PoliceIncidentMap({ incidents = [], selectedIncidentId, onSelect
 
       {/* Demo Badge */}
       <span
-        className="pill pill-lime"
+        className="badge-demo"
         style={{
           position: 'absolute',
           top: 10,
           right: 10,
           zIndex: 500,
-          fontSize: 10,
         }}
       >
         SIMULATED INCIDENT MAP
       </span>
+
+      {mappedIncidents.length === 0 && (
+        <div
+          style={{
+            position: 'absolute',
+            bottom: 12,
+            left: 12,
+            zIndex: 500,
+            background: 'rgba(11, 17, 32, 0.92)',
+            padding: '6px 12px',
+            borderRadius: 6,
+            fontSize: 11,
+            color: 'var(--muted)',
+            border: '1px solid var(--line)',
+          }}
+        >
+          Location not detected — no incidents with coordinates in this view.
+        </div>
+      )}
     </div>
   )
 }

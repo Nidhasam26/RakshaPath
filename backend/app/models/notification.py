@@ -4,7 +4,7 @@ from sqlalchemy import Column, String, Text, DateTime, Boolean, ForeignKey
 from sqlalchemy.dialects.postgresql import UUID
 from sqlalchemy.orm import relationship
 
-from app.db.session import Base
+from app.db.session import Base, utcnow
 
 
 class Notification(Base):
@@ -18,7 +18,7 @@ class Notification(Base):
     type = Column(String(64), default="hazard_ahead", nullable=False)
     data = Column(Text, nullable=True)  # JSON-encoded extra payload
     is_read = Column(Boolean, default=False, nullable=False, index=True)
-    created_at = Column(DateTime, default=datetime.utcnow, nullable=False, index=True)
+    created_at = Column(DateTime, default=utcnow, nullable=False, index=True)
 
     user = relationship("User")
     trip = relationship("Trip", back_populates="in_app_notifications")
@@ -34,6 +34,6 @@ class NotificationPreference(Base):
     missed_update_alerts = Column(Boolean, default=True, nullable=False)
     push_enabled = Column(Boolean, default=True, nullable=False)
     sms_enabled = Column(Boolean, default=False, nullable=False)
-    updated_at = Column(DateTime, default=datetime.utcnow, nullable=False)
+    updated_at = Column(DateTime, default=utcnow, nullable=False)
 
     user = relationship("User")

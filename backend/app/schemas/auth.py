@@ -1,3 +1,4 @@
+import re
 from datetime import datetime
 from typing import Optional
 from pydantic import BaseModel, Field, model_validator, ConfigDict
@@ -8,7 +9,7 @@ class UserRegister(BaseModel):
     email: Optional[str] = Field(None, max_length=255, description="Email address")
     phone: Optional[str] = Field(None, max_length=32, description="Phone number")
     password: str = Field(..., min_length=6, max_length=128, description="Password (min 6 characters)")
-    role: Optional[str] = Field("user", max_length=64, description="User role, e.g. user, police, operator")
+    role: Optional[str] = Field("user", max_length=64, description="Public account role: user or family")
 
     @model_validator(mode="after")
     def validate_identifier(self):
@@ -81,6 +82,9 @@ class UserResponse(BaseModel):
     email: Optional[str] = None
     phone: Optional[str] = None
     role: str
+    is_active: bool = True
+    badge_number: Optional[str] = None
+    station: Optional[str] = None
     push_token: Optional[str] = None
     created_at: datetime
 
@@ -92,16 +96,32 @@ class UserUpdate(BaseModel):
     email: Optional[str] = Field(None, max_length=255)
     phone: Optional[str] = Field(None, max_length=32)
     push_token: Optional[str] = Field(None, max_length=512)
+    role: Optional[str] = Field(None, description="Role cannot be modified by users")
 
     @model_validator(mode="after")
     def clean_fields(self):
-        if self.email:
+        if self.email is not None:
             self.email = self.email.strip().lower()
-        if self.phone:
+            if self.email and ("@" not in self.email or "." not in self.email):
+                raise ValueError("Enter a valid email address.")
+        if self.phone is not None:
             self.phone = self.phone.strip()
-        if self.name:
+            if self.phone:
+                if not re.match(r"^\+?[0-9\s()\-]{7,20}$", self.phone):
+                    raise ValueError("Enter a valid phone number.")
+                digits_only = re.sub(r"\D", "", self.phone)
+                if len(digits_only) < 10 or len(digits_only) > 15:
+                    raise ValueError("Phone number must contain between 10 and 15 digits.")
+        if self.name is not None:
             self.name = self.name.strip()
+            if len(self.name) < 2:
+                raise ValueError("Name must contain at least 2 characters.")
         return self
+
+
+class ChangePasswordRequest(BaseModel):
+    current_password: str = Field(..., min_length=1, description="Current account password")
+    new_password: str = Field(..., min_length=6, max_length=128, description="New password (min 6 characters)")
 
 
 class TokenResponse(BaseModel):

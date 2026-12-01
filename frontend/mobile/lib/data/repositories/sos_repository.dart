@@ -50,7 +50,9 @@ class ApiSosRepository implements SosRepository {
       lat: (res['lat'] as num?)?.toDouble() ?? lat,
       lng: (res['lng'] as num?)?.toDouble() ?? lng,
       locationName: locationName ?? 'GPS Fix',
-      createdAt: res['created_at'] != null ? DateTime.parse(res['created_at']) : DateTime.now(),
+      createdAt: res['created_at'] != null
+          ? DateTime.parse(res['created_at'])
+          : DateTime.now(),
       channel: res['channel'] ?? channel,
       status: res['status'] ?? 'queued',
       note: res['note'] ?? res['failure_reason'],
@@ -61,7 +63,8 @@ class ApiSosRepository implements SosRepository {
 
   @override
   Future<void> cancelSos(String sosId) async {
-    await _client.post('/sos/$sosId/cancel', body: {'reason': 'Cancelled by user'});
+    await _client
+        .post('/sos/$sosId/cancel', body: {'reason': 'Cancelled by user'});
   }
 
   @override
@@ -73,12 +76,16 @@ class ApiSosRepository implements SosRepository {
         userId: res['user_id']?.toString() ?? '',
         lat: (res['lat'] as num?)?.toDouble() ?? 0.0,
         lng: (res['lng'] as num?)?.toDouble() ?? 0.0,
-        createdAt: res['created_at'] != null ? DateTime.parse(res['created_at']) : DateTime.now(),
+        createdAt: res['created_at'] != null
+            ? DateTime.parse(res['created_at'])
+            : DateTime.now(),
         channel: res['channel'] ?? 'online',
         status: res['status'] ?? 'queued',
         closedAt: res['cancelled_at'] != null
             ? DateTime.parse(res['cancelled_at'])
-            : (res['closed_at'] != null ? DateTime.parse(res['closed_at']) : null),
+            : (res['closed_at'] != null
+                ? DateTime.parse(res['closed_at'])
+                : null),
         note: res['note'] ?? res['failure_reason'],
         failureReason: res['failure_reason'],
         policeIncidentNumber: res['police_incident_number'],

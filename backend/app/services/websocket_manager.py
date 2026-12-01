@@ -44,8 +44,16 @@ class WebSocketManager:
         # Mappings of channels to active WebSockets
         self.user_connections: Dict[uuid.UUID, Set[WebSocket]] = {}
         self.trip_connections: Dict[uuid.UUID, Set[WebSocket]] = {}
+        self.live_share_connections: Dict[uuid.UUID, Set[WebSocket]] = {}
         self.police_connections: Set[WebSocket] = set()
         self.metadata: Dict[WebSocket, ConnectionMetadata] = {}
+        self._main_loop: Optional[asyncio.AbstractEventLoop] = None
+
+    def _capture_running_loop(self) -> None:
+        try:
+            self._main_loop = asyncio.get_running_loop()
+        except RuntimeError:
+            pass
 
     async def connect_user(
         self,
@@ -55,6 +63,7 @@ class WebSocketManager:
         token_exp: Optional[datetime] = None,
     ) -> None:
         """Accepts and subscribes a WebSocket to a user's private channel."""
+        self._capture_running_loop()
         await websocket.accept()
         if user_id not in self.user_connections:
             self.user_connections[user_id] = set()
@@ -75,6 +84,7 @@ class WebSocketManager:
         trip_id: uuid.UUID,
     ) -> None:
         """Accepts and subscribes a Family guest WebSocket to a specific trip share channel."""
+        self._capture_running_loop()
         await websocket.accept()
         if trip_id not in self.trip_connections:
             self.trip_connections[trip_id] = set()
@@ -86,6 +96,24 @@ class WebSocketManager:
         )
         logger.info(f"Family subscriber connected to trip {trip_id}. Active family sockets: {len(self.trip_connections[trip_id])}")
 
+    async def connect_live_share(
+        self,
+        websocket: WebSocket,
+        session_id: uuid.UUID,
+    ) -> None:
+        """Accepts and subscribes a recipient WebSocket to an independent live location share channel."""
+        self._capture_running_loop()
+        await websocket.accept()
+        if session_id not in self.live_share_connections:
+            self.live_share_connections[session_id] = set()
+        self.live_share_connections[session_id].add(websocket)
+        self.metadata[websocket] = ConnectionMetadata(
+            websocket=websocket,
+            channel_type="live_share",
+            channel_id=str(session_id),
+        )
+        logger.info(f"Recipient subscriber connected to live share {session_id}. Active sockets: {len(self.live_share_connections[session_id])}")
+
     async def connect_police(
         self,
         websocket: WebSocket,
@@ -94,6 +122,7 @@ class WebSocketManager:
         token_exp: Optional[datetime] = None,
     ) -> None:
         """Accepts and subscribes a police/operator WebSocket to the police incidents channel."""
+        self._capture_running_loop()
         await websocket.accept()
         self.police_connections.add(websocket)
         self.metadata[websocket] = ConnectionMetadata(
@@ -130,6 +159,15 @@ class WebSocketManager:
                     self.trip_connections[trip_uuid].discard(websocket)
                     if not self.trip_connections[trip_uuid]:
                         del self.trip_connections[trip_uuid]
+            except Exception:
+                pass
+        elif meta.channel_type == "live_share":
+            try:
+                share_uuid = uuid.UUID(meta.channel_id)
+                if share_uuid in self.live_share_connections:
+                    self.live_share_connections[share_uuid].discard(websocket)
+                    if not self.live_share_connections[share_uuid]:
+                        del self.live_share_connections[share_uuid]
             except Exception:
                 pass
         elif meta.channel_type == "police":
@@ -199,29 +237,49 @@ class WebSocketManager:
         sockets = self.trip_connections.get(trip_id, set())
         await self._send_payload(sockets, event, data)
 
+    async def broadcast_to_live_share(self, session_id: uuid.UUID, event: str, data: Any) -> None:
+        """Broadcasts event payload to all open recipient sessions for an independent live share."""
+        sockets = self.live_share_connections.get(session_id, set())
+        await self._send_payload(sockets, event, data)
+
     async def broadcast_to_police(self, event: str, data: Any) -> None:
         """Broadcasts event payload to all open police dashboard sessions."""
         await self._send_payload(self.police_connections, event, data)
 
     def broadcast_sync(self, channel: str, target_id: Optional[uuid.UUID], event: str, data: Any) -> None:
-        """Synchronous wrapper for firing WebSocket events from background threads or synchronous services."""
+        """Thread-safe wrapper for firing WebSocket events from AnyIO worker threads or async services."""
+        def _make_coro():
+            if channel == "user" and target_id:
+                return self.broadcast_to_user(target_id, event, data)
+            if channel == "trip" and target_id:
+                return self.broadcast_to_trip(target_id, event, data)
+            if channel == "live_share" and target_id:
+                return self.broadcast_to_live_share(target_id, event, data)
+            if channel == "police":
+                return self.broadcast_to_police(event, data)
+            return None
+
+        coro = _make_coro()
+        if coro is None:
+            return
+
         try:
-            loop = asyncio.get_event_loop()
-            if loop.is_running():
-                if channel == "user" and target_id:
-                    asyncio.create_task(self.broadcast_to_user(target_id, event, data))
-                elif channel == "trip" and target_id:
-                    asyncio.create_task(self.broadcast_to_trip(target_id, event, data))
-                elif channel == "police":
-                    asyncio.create_task(self.broadcast_to_police(event, data))
+            running_loop = asyncio.get_running_loop()
+            running_loop.create_task(coro)
+            return
+        except RuntimeError:
+            pass
+
+        try:
+            if self._main_loop and self._main_loop.is_running():
+                asyncio.run_coroutine_threadsafe(coro, self._main_loop)
             else:
-                if channel == "user" and target_id:
-                    loop.run_until_complete(self.broadcast_to_user(target_id, event, data))
-                elif channel == "trip" and target_id:
-                    loop.run_until_complete(self.broadcast_to_trip(target_id, event, data))
-                elif channel == "police":
-                    loop.run_until_complete(self.broadcast_to_police(event, data))
+                coro.close()
         except Exception as e:
+            try:
+                coro.close()
+            except Exception:
+                pass
             logger.debug(f"Could not dispatch sync WebSocket event ({channel}): {e}")
 
 

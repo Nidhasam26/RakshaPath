@@ -1,7 +1,7 @@
 import { Navigate, useLocation } from 'react-router-dom'
 import { useAuth } from '../../context/useAuth'
 
-export function ProtectedRoute({ children, allowedRoles }) {
+export function ProtectedRoute({ children, allowedRoles, allowedBackendRoles }) {
   const { user, isAuthenticated } = useAuth()
   const location = useLocation()
 
@@ -20,6 +20,22 @@ export function ProtectedRoute({ children, allowedRoles }) {
         replace
       />
     )
+  }
+
+  if (allowedBackendRoles && allowedBackendRoles.length > 0) {
+    const backendRole = String(user.backendRole || user.role || '').trim().toLowerCase()
+    if (!allowedBackendRoles.map((r) => r.toLowerCase()).includes(backendRole)) {
+      return (
+        <Navigate
+          to="/dashboard"
+          state={{
+            denied: true,
+            message: `Access to ${location.pathname} is restricted to ${allowedBackendRoles.join(' / ')} accounts.`,
+          }}
+          replace
+        />
+      )
+    }
   }
 
   return children

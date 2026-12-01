@@ -25,10 +25,19 @@ import SafetyMap from '../../components/maps/SafetyMap'
 import { initialTrips } from '../../data/demoData'
 import hazardService from '../../services/hazardService'
 import tripService from '../../services/tripService'
+import FamilyGuardianDashboard from '../family/FamilyGuardianDashboard'
+import { USE_MOCK, isMockEnabled } from '../../config/apiConfig'
 
-function Metric({ label, value, foot, icon: Icon, tone }) {
+function formatGreetingName(name, fallback = 'Traveller') {
+  if (!name || typeof name !== 'string') return fallback
+  const first = name.trim().split(/\s+/)[0]
+  if (!first) return fallback
+  return first.charAt(0).toUpperCase() + first.slice(1).toLowerCase()
+}
+
+function Metric({ label, value, foot, icon: Icon }) {
   return (
-    <article className="panel stat-card" style={{ '--stat-glow': tone }}>
+    <article className="panel stat-card">
       <div className="stat-top">
         <span>{label}</span>
         <span className="stat-icon">
@@ -51,7 +60,9 @@ const DESTINATION_PRESETS = [
 function Dashboard() {
   const { user } = useAuth()
   const navigate = useNavigate()
-  const [trips] = useUserStorage('trips', initialTrips)
+  const [trips, setTrips] = useState(() => (USE_MOCK ? initialTrips : []))
+  const [loadingTrips, setLoadingTrips] = useState(!USE_MOCK)
+  const [hazards, setHazards] = useState([])
   const { contacts } = useContacts()
   const [searchTarget, setSearchTarget] = useState('')
 
@@ -69,9 +80,76 @@ function Dashboard() {
     }
   }, [])
 
+  // Retrieve actual user journeys from backend
+  useEffect(() => {
+    let isMounted = true
+    if (!USE_MOCK) {
+      setLoadingTrips(true)
+      tripService
+        .fetchRemoteTrips()
+        .then((data) => {
+          if (isMounted) {
+            const formatted = (Array.isArray(data) ? data : []).map((t) => ({
+              id: String(t.id),
+              start:
+                t.origin_lat && t.origin_lng
+                  ? `${Number(t.origin_lat).toFixed(4)}, ${Number(t.origin_lng).toFixed(4)}`
+                  : 'Origin Point',
+              end: t.destination?.name || 'Destination',
+              destination: t.destination?.name || 'Destination',
+              date: t.started_at
+                ? new Intl.DateTimeFormat(undefined, { dateStyle: 'medium' }).format(
+                    new Date(t.started_at)
+                  )
+                : 'Recent',
+              status:
+                t.status === 'completed'
+                  ? 'Completed'
+                  : t.status === 'active'
+                    ? 'Active'
+                    : 'Planned',
+              ...t,
+            }))
+            setTrips(formatted)
+            setLoadingTrips(false)
+          }
+        })
+        .catch(() => {
+          if (isMounted) {
+            setTrips([])
+            setLoadingTrips(false)
+          }
+        })
+    }
+    return () => {
+      isMounted = false
+    }
+  }, [user?.id])
+
+  // Retrieve actual active hazards from backend
+  useEffect(() => {
+    let isMounted = true
+    if (USE_MOCK) {
+      setHazards(hazardService.getSeedHazards())
+    } else {
+      hazardService
+        .fetchRemoteHazards()
+        .then((data) => {
+          if (isMounted) {
+            setHazards(Array.isArray(data) ? data : [])
+          }
+        })
+        .catch(() => {
+          if (isMounted) setHazards([])
+        })
+    }
+    return () => {
+      isMounted = false
+    }
+  }, [user?.id])
+
   // Dynamic Hazard and Trip counts
-  const allHazards = useMemo(() => hazardService.getAllHazards(user?.id), [user?.id])
-  const activeHazards = useMemo(() => allHazards.filter((h) => h.status === 'active'), [allHazards])
+  const activeHazards = useMemo(() => hazards.filter((h) => h.status === 'active' || !h.status), [hazards])
   const nextTrip = useMemo(() => trips.find((trip) => trip.status === 'Planned'), [trips])
   const activeTrip = useMemo(() => tripService.getActiveTrip(user?.id), [user?.id])
 
@@ -86,12 +164,17 @@ function Dashboard() {
   }
 
   const isFamilyRole = user?.role === 'Family'
+  if (isFamilyRole) {
+    return <FamilyGuardianDashboard />
+  }
+  const fallbackGreeting = 'Traveller'
+  const greetingName = formatGreetingName(user?.name, fallbackGreeting)
 
   return (
     <>
       <PageHeader
         eyebrow={isFamilyRole ? 'Family Guardian · Overview' : 'Your journey starts here'}
-        title={`Good to see you, ${user?.name?.split(' ')[0] || (isFamilyRole ? 'Guardian' : 'Traveller')}.`}
+        title={`Good to see you, ${greetingName}.`}
         description={
           isFamilyRole
             ? 'Monitor shared loved-one journeys and maintain situational awareness.'
@@ -101,7 +184,7 @@ function Dashboard() {
           <div style={{ display: 'flex', gap: 8, alignItems: 'center' }}>
             {/* Network connectivity pill */}
             <span
-              className={`pill ${isOnline ? 'pill-mint' : 'pill-coral'}`}
+              className={`pill ${isOnline ? 'pill-accent' : 'pill-coral'}`}
               role="status"
               aria-label={isOnline ? 'Online mode active' : 'Offline mode active'}
             >
@@ -119,14 +202,65 @@ function Dashboard() {
         }
       />
 
+      {/* Safety Mode Banner Card */}
+      {!isFamilyRole && (
+        <section
+          className="panel panel-pad"
+          style={{
+            marginBottom: 16,
+            background: 'linear-gradient(135deg, rgba(74, 222, 128, 0.08) 0%, rgba(15, 23, 42, 0.6) 100%)',
+            border: '1px solid rgba(74, 222, 128, 0.25)',
+            display: 'flex',
+            alignItems: 'center',
+            justifyContent: 'space-between',
+            flexWrap: 'wrap',
+            gap: 14,
+          }}
+        >
+          <div style={{ display: 'flex', alignItems: 'center', gap: 12 }}>
+            <div
+              style={{
+                width: 42,
+                height: 42,
+                borderRadius: '50%',
+                background: 'rgba(74, 222, 128, 0.15)',
+                color: 'var(--mint, #4ade80)',
+                display: 'flex',
+                alignItems: 'center',
+                justifyContent: 'center',
+                flexShrink: 0,
+              }}
+            >
+              <ShieldCheck size={24} />
+            </div>
+            <div>
+              <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+                <h3 style={{ margin: 0, fontSize: 15, fontWeight: 700 }}>Personal Safety Mode</h3>
+                <span className="pill pill-accent" style={{ fontSize: 10 }}>INDEPENDENT PROTECTION</span>
+              </div>
+              <p className="muted" style={{ margin: '3px 0 0', fontSize: 12 }}>
+                Scheduled check-in timers, live GPS telemetry &amp; authoritative family escalation — works with or without a journey.
+              </p>
+            </div>
+          </div>
+          <button
+            type="button"
+            className="btn btn-primary"
+            onClick={() => navigate('/safety-mode')}
+            style={{ display: 'inline-flex', alignItems: 'center', gap: 6, minHeight: 38 }}
+          >
+            <ShieldCheck size={16} /> Open Safety Mode
+          </button>
+        </section>
+      )}
+
       {/* Overview Stat Metrics */}
       <section className="grid stats" aria-label="Travel overview">
         <Metric
           label="Safety status"
-          value={activeTrip ? 'Active Trip' : 'Ready'}
+          value={activeTrip ? 'Active Trip' : <span style={{ color: 'var(--accent)' }}>Ready</span>}
           foot={activeTrip ? `${activeTrip.remainingKm} km remaining (Simulated)` : 'Demo environment · No live assessment'}
           icon={ShieldCheck}
-          tone={activeTrip ? 'rgba(198,243,106,.2)' : 'rgba(100,226,186,.18)'}
         />
         <Metric
           label={isFamilyRole ? 'Family Circles' : 'Your journeys'}
@@ -136,17 +270,39 @@ function Dashboard() {
         />
         <Metric
           label="Hazard markers"
-          value={String(allHazards.length).padStart(2, '0')}
+          value={String(hazards.length).padStart(2, '0')}
           foot={`${activeHazards.length} active in area`}
           icon={MapPin}
-          tone="rgba(255,198,109,.18)"
         />
         <Metric
           label="Trusted contacts"
           value={contacts.length}
-          foot={contacts.length ? 'Saved on this device' : 'Add someone you trust'}
+          foot={
+            contacts.length ? (
+              'Saved on this device'
+            ) : (
+              <button
+                type="button"
+                className="btn-quiet"
+                onClick={() => navigate('/contacts')}
+                style={{
+                  color: 'var(--accent)',
+                  padding: 0,
+                  fontSize: 11,
+                  display: 'inline-flex',
+                  alignItems: 'center',
+                  gap: 3,
+                  textDecoration: 'underline',
+                  background: 'none',
+                  border: 'none',
+                  cursor: 'pointer',
+                }}
+              >
+                + Add contact
+              </button>
+            )
+          }
           icon={Users}
-          tone="rgba(100,226,186,.13)"
         />
       </section>
 
@@ -156,15 +312,15 @@ function Dashboard() {
           <form onSubmit={handleDestinationSearch} style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
             <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
               <label htmlFor="destination-quick-search" style={{ fontSize: 13, fontWeight: 600, display: 'flex', alignItems: 'center', gap: 6 }}>
-                <Compass size={15} color="var(--lime)" /> Plan a Safe Route (FR-15)
+                <Compass size={15} color="var(--accent)" /> Plan a Safe Route (FR-15)
               </label>
-              <span className="pill pill-quiet" style={{ fontSize: 9 }}>
+              <span className="badge-demo">
                 DEMO CORRIDOR SEARCH
               </span>
             </div>
 
-            <div style={{ display: 'flex', gap: 8 }}>
-              <div style={{ position: 'relative', flex: 1 }}>
+            <div className="destination-search-row" style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
+              <div style={{ position: 'relative', flex: '1 1 220px', minWidth: 0 }}>
                 <input
                   id="destination-quick-search"
                   type="text"
@@ -214,18 +370,18 @@ function Dashboard() {
         <article className="panel panel-pad">
           <CardTitle
             title="The road, in view"
-            detail={isFamilyRole ? 'Overview map for situational awareness' : 'A quick look at illustrative safety points'}
+            detail={isFamilyRole ? 'Overview map for situational awareness' : 'Live situational safety monitoring'}
             action={
               <button className="btn btn-quiet" onClick={() => navigate('/map')} type="button">
                 Open map <ArrowRight size={14} />
               </button>
             }
           />
-          <SafetyMap />
-          <p className="muted" style={{ margin: '12px 0 0', fontSize: 10 }}>
+          <SafetyMap hazards={hazards} height="340px" showFilters={false} />
+          <p className="muted" style={{ margin: '12px 0 0', fontSize: 11 }}>
             {isFamilyRole
-              ? 'Read-only preview for general situational awareness. No live GPS or real vehicle tracking.'
-              : 'Map pins are sample locations only. They do not represent verified live reports or your current position.'}
+              ? 'Read-only preview for family monitoring and general situational awareness.'
+              : 'Real-time hazard monitoring based on active verified incidents and live weather feeds.'}
           </p>
         </article>
 
@@ -265,8 +421,8 @@ function Dashboard() {
               <article className="panel panel-pad">
                 <CardTitle title={activeTrip ? 'Active Journey' : 'Next journey'} detail="Your plans, all in one place" />
                 {activeTrip ? (
-                  <div className="row-card" style={{ borderLeft: '3px solid var(--lime)' }}>
-                    <span className="row-icon" style={{ color: 'var(--lime)' }}>
+                  <div className="row-card" style={{ borderLeft: '3px solid var(--accent)' }}>
+                    <span className="row-icon" style={{ color: 'var(--accent)' }}>
                       <Radio size={18} />
                     </span>
                     <span className="row-main">
@@ -274,7 +430,7 @@ function Dashboard() {
                         <strong>
                           {activeTrip.start} → {activeTrip.end}
                         </strong>
-                        <span className="pill pill-lime" style={{ fontSize: 9 }}>
+                        <span className="pill pill-accent" style={{ fontSize: 9 }}>
                           {activeTrip.progress}%
                         </span>
                       </div>
@@ -299,7 +455,11 @@ function Dashboard() {
                   <div className="empty-state" style={{ minHeight: 118 }}>
                     <Clock3 size={20} />
                     <strong>No journeys planned</strong>
-                    <span style={{ fontSize: 10 }}>Your next trip will show up here.</span>
+                    <span style={{ fontSize: 11, color: 'var(--muted)' }}>
+                      {USE_MOCK
+                        ? 'No demonstration trips active.'
+                        : 'Your next scheduled journey will appear here.'}
+                    </span>
                   </div>
                 )}
                 <button className="btn" type="button" style={{ marginTop: 14 }} onClick={() => navigate('/trips')}>

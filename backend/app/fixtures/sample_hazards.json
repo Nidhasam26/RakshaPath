@@ -4,7 +4,7 @@
     "type": "water_logging",
     "severity": 3,
     "confidence": 0.95,
-    "source": "tomtom",
+    "source": "simulated_demo",
     "description": "Severe water logging reported on Outer Ring Road underpass. Water depth ~2 feet.",
     "geometry": {
       "type": "Point",
@@ -18,7 +18,7 @@
     "type": "fallen_tree",
     "severity": 4,
     "confidence": 0.90,
-    "source": "news",
+    "source": "simulated_demo",
     "description": "Large banyan tree fallen across both lanes near Old Airport Road junction.",
     "geometry": {
       "type": "Point",
@@ -32,8 +32,8 @@
     "type": "cyclone_warning",
     "severity": 3,
     "confidence": 0.99,
-    "source": "ndma",
-    "description": "IMD Red Alert: Heavy rainfall and squally winds expected in coastal stretch.",
+    "source": "simulated_demo",
+    "description": "IMD Alert: Squally winds and intense localized waterlogging along inner corridor.",
     "geometry": {
       "type": "Polygon",
       "coordinates": [
@@ -54,8 +54,8 @@
     "type": "accident",
     "severity": 1,
     "confidence": 0.85,
-    "source": "tomtom",
-    "description": "Two-vehicle collision causing lane restriction on Hosur Road.",
+    "source": "simulated_demo",
+    "description": "Low severity lane restriction on Hosur Road due to slow-moving vehicle breakdown.",
     "geometry": {
       "type": "Point",
       "coordinates": [77.6200, 12.9200]
@@ -68,13 +68,27 @@
     "type": "landslide",
     "severity": 4,
     "confidence": 0.92,
-    "source": "ndma",
-    "description": "Mudslide blocking Ghat section route. Traffic diverted to bypass.",
+    "source": "simulated_demo",
+    "description": "Critical road obstruction and mudslide blocking bypass route. Diversion in place.",
     "geometry": {
       "type": "Point",
       "coordinates": [77.7010, 13.0100]
     },
     "created_at": "2026-10-08T08:00:00Z",
     "expires_at": "2026-10-08T20:00:00Z"
+  },
+  {
+    "id": "haz-sample-006",
+    "type": "road_closure",
+    "severity": 2,
+    "confidence": 0.88,
+    "source": "simulated_demo",
+    "description": "Medium severity utility maintenance and lane narrowing on 100 Feet Road, Indiranagar.",
+    "geometry": {
+      "type": "Point",
+      "coordinates": [77.6412, 12.9719]
+    },
+    "created_at": "2026-10-08T12:00:00Z",
+    "expires_at": "2026-10-08T22:00:00Z"
   }
 ]

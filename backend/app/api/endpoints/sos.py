@@ -8,23 +8,41 @@ from app.models.user import User
 from app.schemas.sos import SOSCreate, SOSCancelRequest, SOSResponse, TwilioCallbackResponse
 from app.services.sos_service import sos_service
 from app.models.police import PoliceIncident
+from app.models.sos import SOSRetryQueue
 
 router = APIRouter(prefix="/sos", tags=["SOS"])
 
 
 def _map_sos_response(sos, db: Session) -> SOSResponse:
     incident = db.query(PoliceIncident).filter(PoliceIncident.sos_id == sos.id).first()
+    queued_count = (
+        db.query(SOSRetryQueue)
+        .filter(SOSRetryQueue.sos_id == sos.id, SOSRetryQueue.status == "queued")
+        .count()
+    )
+    note_str = sos.note or ""
+    loc_unavailable = sos.lat == 0.0 and sos.lng == 0.0 and "[Location unavailable]" in note_str
+    loc_source = (
+        "unavailable"
+        if loc_unavailable
+        else "active_trip"
+        if incident and incident.description and "[from active trip]" in incident.description
+        else "gps"
+    )
     return SOSResponse(
         id=sos.id,
         user_id=sos.user_id,
         trip_id=sos.trip_id,
         lat=sos.lat,
         lng=sos.lng,
+        location_available=not loc_unavailable,
+        location_source=loc_source,
         channel=sos.channel,
         status=sos.status,
         failure_reason=sos.failure_reason,
         twilio_message_sid=sos.twilio_message_sid,
         contacts_notified_count=sos.contacts_notified_count,
+        queued_contacts_count=queued_count,
         created_at=sos.created_at,
         cancelled_at=sos.cancelled_at,
         closed_at=sos.closed_at,
@@ -82,6 +100,27 @@ def cancel_sos(
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(e))
 
 
+@router.post(
+    "/{sos_id}/retry",
+    response_model=SOSResponse,
+    status_code=status.HTTP_200_OK,
+    summary="Retry pending contact notifications for an SOS alert",
+)
+def retry_sos(
+    sos_id: uuid.UUID,
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    """Retries queued contact SMS dispatches for an SOS alert owned by the logged-in user."""
+    try:
+        sos = sos_service.retry_sos(db, sos_id=sos_id, user_id=current_user.id)
+        return _map_sos_response(sos, db)
+    except ValueError as e:
+        msg = str(e)
+        code = status.HTTP_400_BAD_REQUEST if "cancelled" in msg.lower() else status.HTTP_404_NOT_FOUND
+        raise HTTPException(status_code=code, detail=msg)
+
+
 @router.get(
     "",
     response_model=List[SOSResponse],
@@ -108,8 +147,8 @@ def get_sos_detail(
     current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ):
-    """Returns details of a specific SOS alert if owned by user or if operator/admin."""
-    user_id = current_user.id if current_user.role not in ("operator", "admin") else None
+    """Returns details of a specific SOS alert if owned by user or if police/operator/admin."""
+    user_id = current_user.id if current_user.role not in ("operator", "admin", "police") else None
     sos = sos_service.get_sos_detail(db, sos_id=sos_id, user_id=user_id)
     if not sos:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="SOS alert not found.")

@@ -23,16 +23,28 @@ export const safePlacesService = {
 
   /**
    * Fetches real nearby places from GET /places/nearby.
+   * If coordinates are omitted and no GPS is available, does NOT silently substitute demo coordinates when GPS is required.
    */
-  async fetchNearbySafePlaces({ lat = 12.9716, lng = 77.5946, radius = 5000 } = {}) {
+  async fetchNearbySafePlaces({ lat, lng, radius = 5000 } = {}) {
     if (USE_MOCK) return initialSafePlaces
+
+    // If explicit coordinates not provided, do not perform arbitrary search unless fallback is intended
+    const targetLat = typeof lat === 'number' && Number.isFinite(lat) ? lat : null
+    const targetLng = typeof lng === 'number' && Number.isFinite(lng) ? lng : null
+
+    if (targetLat === null || targetLng === null) {
+      // In live mode without coordinates, return cached places if available, without pretending we fetched user's location
+      const cached = storageService.get(SAFE_PLACES_STORAGE_KEY, null)
+      if (Array.isArray(cached) && cached.length > 0) return cached
+      return []
+    }
 
     isFetchingRemote = true
     try {
       const types = ['hospital', 'police', 'pharmacy']
       const results = await Promise.allSettled(
         types.map((type) =>
-          apiRequest(`/places/nearby?lat=${lat}&lng=${lng}&type=${type}&radius=${radius}`)
+          apiRequest(`/places/nearby?lat=${targetLat}&lng=${targetLng}&type=${type}&radius=${radius}`)
         )
       )
 

@@ -87,3 +87,112 @@ def init_db() -> None:
         print(f"Details: {exc}", file=sys.stderr)
         print("=" * 75 + "\n", file=sys.stderr)
         sys.exit(1)
+
+    # 4. Provision demo accounts & seed hazards in demo mode
+    if settings.DEMO_MODE:
+        ensure_dev_demo_accounts()
+        ensure_demo_hazards()
+
+
+def ensure_dev_demo_accounts() -> None:
+    """Ensure standard demo accounts (Police, Traveller, Family) exist in demo mode."""
+    if not settings.DEMO_MODE:
+        return
+
+    from app.db.session import SessionLocal
+    from app.models.user import User
+    from app.core.security import hash_password
+
+    demo_users = [
+        {
+            "email": "police.demo@rakshapath.local",
+            "name": "Inspector Sharma (Demo)",
+            "phone": "+919999000003",
+            "password": "DemoPolicePassword123!",
+            "role": "police",
+            "badge_number": "KA-POL-DEMO01",
+            "station": "Ashok Nagar Central Police Station",
+        },
+        {
+            "email": "traveller.demo@rakshapath.local",
+            "name": "Priya Sharma (Demo)",
+            "phone": "+919999000001",
+            "password": "DemoTravellerPassword123!",
+            "role": "user",
+            "badge_number": None,
+            "station": None,
+        },
+        {
+            "email": "family.demo@rakshapath.local",
+            "name": "Rohan Sharma (Demo)",
+            "phone": "+919999000002",
+            "password": "DemoFamilyPassword123!",
+            "role": "family",
+            "badge_number": None,
+            "station": None,
+        },
+    ]
+
+    try:
+        with SessionLocal() as db:
+            for item in demo_users:
+                existing = db.query(User).filter(User.email == item["email"]).first()
+                if not existing:
+                    phone_val = item.get("phone")
+                    if phone_val:
+                        phone_conflict = db.query(User).filter(User.phone == phone_val).first()
+                        if phone_conflict:
+                            phone_val = None
+                    badge_val = item.get("badge_number")
+                    if badge_val:
+                        badge_conflict = db.query(User).filter(User.badge_number == badge_val).first()
+                        if badge_conflict:
+                            badge_val = None
+
+                    new_user = User(
+                        email=item["email"],
+                        name=item["name"],
+                        phone=phone_val,
+                        password_hash=hash_password(item["password"]),
+                        role=item["role"],
+                        is_active=True,
+                        badge_number=badge_val,
+                        station=item.get("station"),
+                    )
+                    db.add(new_user)
+                    logger.info(f"Provisioned demo account: {item['email']} ({item['role']})")
+                else:
+                    changed = False
+                    if not existing.is_active or existing.role != item["role"]:
+                        existing.is_active = True
+                        existing.role = item["role"]
+                        changed = True
+                    if item.get("badge_number") and not existing.badge_number:
+                        existing.badge_number = item["badge_number"]
+                        changed = True
+                    if item.get("station") and not existing.station:
+                        existing.station = item["station"]
+                        changed = True
+                    if changed:
+                        logger.info(f"Updated demo account: {item['email']} ({item['role']})")
+            db.commit()
+    except Exception as exc:
+        logger.warning(f"ensure_dev_demo_accounts encountered an error: {exc}")
+
+
+def ensure_demo_hazards() -> None:
+    """Ensure hazards table has active sample hazards in demo mode."""
+    if not settings.DEMO_MODE:
+        return
+    try:
+        from app.db.session import SessionLocal
+        from app.models.hazard import Hazard
+        from app.services.hazard_service import hazard_service
+        with SessionLocal() as db:
+            active_count = db.query(Hazard).filter(Hazard.archived_at.is_(None)).count()
+            if active_count == 0 and "seed" in hazard_service.connectors:
+                seed_hazards = hazard_service.connectors["seed"].fetch_hazards()
+                hazard_service.deduplicate_and_persist(db, seed_hazards)
+                logger.info(f"Seeded {len(seed_hazards)} demo hazards.")
+    except Exception as exc:
+        logger.warning(f"ensure_demo_hazards encountered an error: {exc}")

@@ -6,7 +6,20 @@ export function PublicOnlyRoute({ children }) {
   const location = useLocation()
 
   if (isAuthenticated && user) {
-    const destination = location.state?.from?.pathname || '/dashboard'
+    const isPoliceOps = user.role === 'Police' || user.role === 'Admin' || user.role === 'Operator'
+    const roleDefault = isPoliceOps ? '/police' : user.role === 'Family' ? '/family' : '/dashboard'
+    
+    const requestedPath = location.state?.from?.pathname
+    let destination = roleDefault
+    if (requestedPath && requestedPath !== '/login' && requestedPath !== '/register') {
+      if (requestedPath.startsWith('/police') || requestedPath.startsWith('/admin')) {
+        if (isPoliceOps) {
+          destination = requestedPath
+        }
+      } else {
+        destination = requestedPath
+      }
+    }
     return <Navigate to={destination} replace />
   }
 

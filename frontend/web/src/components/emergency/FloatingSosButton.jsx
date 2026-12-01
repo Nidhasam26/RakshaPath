@@ -7,7 +7,8 @@ export function FloatingSosButton() {
   const location = useLocation()
 
   // Only show for travellers, and hide if already on the SOS page
-  if (user?.role !== 'Traveller' || location.pathname === '/sos') {
+  const isTraveller = !user?.role || user.role === 'Traveller'
+  if (!isTraveller || location.pathname === '/sos') {
     return null
   }
 
@@ -19,21 +20,10 @@ export function FloatingSosButton() {
         aria-label="Activate Emergency SOS (Demo)"
         title="Activate Emergency SOS (Demo)"
       >
-        <span
-          style={{
-            display: 'flex',
-            alignItems: 'center',
-            justifyContent: 'center',
-            width: 26,
-            height: 26,
-            borderRadius: '50%',
-            background: 'rgba(255, 255, 255, 0.25)',
-            flexShrink: 0,
-          }}
-        >
-          <Siren size={16} />
+        <span className="floating-sos-icon" aria-hidden="true">
+          <Siren size={15} />
         </span>
-        <span>SOS · EMERGENCY</span>
+        <span className="floating-sos-label">SOS · EMERGENCY</span>
       </Link>
     </aside>
   )

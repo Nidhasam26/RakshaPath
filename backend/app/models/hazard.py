@@ -4,7 +4,7 @@ from sqlalchemy import Column, String, Integer, Float, Text, DateTime, CheckCons
 from sqlalchemy.dialects.postgresql import UUID
 from geoalchemy2 import Geometry
 
-from app.db.session import Base
+from app.db.session import Base, utcnow
 
 
 class Hazard(Base):
@@ -17,7 +17,7 @@ class Hazard(Base):
     confidence = Column(Float, nullable=False)
     source = Column(String(64), nullable=False)
     description = Column(Text, nullable=True)
-    created_at = Column(DateTime, default=datetime.utcnow, nullable=False)
+    created_at = Column(DateTime, default=utcnow, nullable=False)
     expires_at = Column(DateTime, nullable=False, index=True)
     archived_at = Column(DateTime, nullable=True, index=True)
 
@@ -35,7 +35,7 @@ class HazardSourceLog(Base):
 
     id = Column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
     source = Column(String(64), nullable=False)
-    fetched_at = Column(DateTime, default=datetime.utcnow, nullable=False)
+    fetched_at = Column(DateTime, default=utcnow, nullable=False)
     status = Column(String(32), nullable=False)
     records_count = Column(Integer, default=0, nullable=False)
     error = Column(Text, nullable=True)

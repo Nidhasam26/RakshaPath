@@ -19,43 +19,84 @@ export class ApiClientError extends Error {
   }
 }
 
-// In-memory token storage (primary) with sessionStorage fallback for page refresh resilience
+// In-memory token storage (primary) with sessionStorage + localStorage persistence
+// so authenticated tabs, refreshes, and Vite HMR reloads always resolve the active JWT.
 let inMemoryToken = null
 
-try {
-  if (typeof window !== 'undefined' && window.sessionStorage) {
-    inMemoryToken = window.sessionStorage.getItem(TOKEN_STORAGE_KEY) || null
+function normalizeToken(rawToken) {
+  if (!rawToken || typeof rawToken !== 'string') return null
+  const cleaned = rawToken.trim().replace(/^Bearer\s+/i, '').trim()
+  return cleaned || null
+}
+
+function readStoredToken() {
+  try {
+    if (typeof window !== 'undefined') {
+      const fromSession = window.sessionStorage?.getItem(TOKEN_STORAGE_KEY)
+      const normalizedSession = normalizeToken(fromSession)
+      if (normalizedSession) return normalizedSession
+
+      const fromLocal = window.localStorage?.getItem(TOKEN_STORAGE_KEY)
+      const normalizedLocal = normalizeToken(fromLocal)
+      if (normalizedLocal) {
+        try {
+          window.sessionStorage?.setItem(TOKEN_STORAGE_KEY, normalizedLocal)
+        } catch {
+          // Ignore storage write errors in restricted contexts
+        }
+        return normalizedLocal
+      }
+    }
+  } catch {
+    // Ignore storage read errors in restricted contexts
   }
-} catch (_) {}
+  return null
+}
+
+inMemoryToken = readStoredToken()
 
 const unauthorizedHandlers = new Set()
 
 /**
  * Stores the authentication JWT token.
- * Keeps token in memory and mirrors to sessionStorage for browser refresh persistence.
- * Never stores passwords or uses localStorage.
- * 
- * @param {string|null} token 
+ * Keeps token in memory and mirrors to sessionStorage and localStorage so it stays
+ * synchronized with the persisted user session across refreshes, tabs, and HMR reloads.
+ * Never stores passwords.
+ *
+ * @param {string|null} token
  */
 export function setAuthToken(token) {
-  inMemoryToken = token || null
+  const normalized = normalizeToken(token)
+  inMemoryToken = normalized
   try {
-    if (typeof window !== 'undefined' && window.sessionStorage) {
-      if (token) {
-        window.sessionStorage.setItem(TOKEN_STORAGE_KEY, token)
+    if (typeof window !== 'undefined') {
+      if (normalized) {
+        window.sessionStorage?.setItem(TOKEN_STORAGE_KEY, normalized)
+        window.localStorage?.setItem(TOKEN_STORAGE_KEY, normalized)
       } else {
-        window.sessionStorage.removeItem(TOKEN_STORAGE_KEY)
+        window.sessionStorage?.removeItem(TOKEN_STORAGE_KEY)
+        window.localStorage?.removeItem(TOKEN_STORAGE_KEY)
       }
     }
-  } catch (_) {}
+  } catch {
+    // Ignore storage write errors
+  }
 }
 
 /**
- * Retrieves the currently active JWT access token.
- * 
+ * Retrieves the currently active JWT access token, dynamically falling back to
+ * Web Storage if module state was reset (e.g., new tab or Vite HMR reload).
+ *
  * @returns {string|null}
  */
 export function getAuthToken() {
+  if (inMemoryToken) {
+    return inMemoryToken
+  }
+  const stored = readStoredToken()
+  if (stored) {
+    inMemoryToken = stored
+  }
   return inMemoryToken
 }
 
@@ -78,7 +119,7 @@ export function onUnauthorized(handler) {
     unauthorizedHandlers.add(handler)
     return () => unauthorizedHandlers.delete(handler)
   }
-  return () => {}
+  return () => { }
 }
 
 function handle401() {
@@ -93,7 +134,7 @@ function handle401() {
   if (typeof window !== 'undefined' && typeof window.dispatchEvent === 'function') {
     try {
       window.dispatchEvent(new CustomEvent('rakshapath:unauthorized'))
-    } catch (_) {}
+    } catch (_) { }
   }
 }
 

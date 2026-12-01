@@ -1,7 +1,7 @@
 import json
 import logging
 from pathlib import Path
-from datetime import datetime
+from datetime import datetime, timezone
 from typing import Dict, Any, List
 from shapely.geometry import shape
 from geoalchemy2.shape import from_shape
@@ -81,7 +81,7 @@ def seed_hazards(db_session=None) -> int:
                     confidence=float(item["confidence"]),
                     source=item["source"],
                     description=item.get("description"),
-                    created_at=datetime.fromisoformat(item["created_at"].replace("Z", "+00:00")) if "created_at" in item else datetime.utcnow(),
+                    created_at=datetime.fromisoformat(item["created_at"].replace("Z", "+00:00")) if "created_at" in item else datetime.now(timezone.utc),
                     expires_at=datetime.fromisoformat(item["expires_at"].replace("Z", "+00:00")),
                 )
                 db.add(new_hazard)

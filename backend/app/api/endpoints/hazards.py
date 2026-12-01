@@ -15,18 +15,28 @@ router = APIRouter(prefix="/hazards", tags=["Hazards"])
 @router.get("", response_model=List[HazardResponse], status_code=status.HTTP_200_OK)
 def get_hazards(
     bbox: Optional[str] = Query(None, description="Bounding box filter in format: min_lon,min_lat,max_lon,max_lat"),
+    lat: Optional[float] = Query(None, description="Latitude for radial search"),
+    lon: Optional[float] = Query(None, description="Longitude for radial search"),
+    radius_km: Optional[float] = Query(None, description="Radius in km for radial search"),
     type: Optional[str] = Query(None, description="Filter by hazard type (e.g., water_logging, flood, accident)"),
     severity: Optional[int] = Query(None, ge=1, le=4, description="Exact severity level (1-4)"),
     min_severity: Optional[int] = Query(None, ge=1, le=4, description="Minimum severity level (1-4)"),
+    include_weather: bool = Query(True, description="Fetch live weather hazards if none found in region"),
+    include_demo: bool = Query(False, description="Include simulated demonstration fixture records"),
     db: Session = Depends(get_db),
 ):
-    """Retrieve active hazards inside an optional bounding box or matching filters."""
+    """Retrieve active hazards inside an optional bounding box or matching filters across any region."""
     return hazard_service.get_active_hazards(
         db=db,
         bbox=bbox,
+        lat=lat,
+        lon=lon,
+        radius_km=radius_km,
         hazard_type=type,
         min_severity=min_severity,
         severity=severity,
+        include_weather=include_weather,
+        include_demo=include_demo,
     )
 
 

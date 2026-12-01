@@ -59,33 +59,30 @@ norm_prod = normalize_database_url(prod_url)
 if norm_test and norm_test != norm_prod:
     settings.DATABASE_URL = norm_test
     settings.TEST_DATABASE_URL = norm_test
-    test_engine = create_engine(norm_test)
-    TestSessionLocal = sessionmaker(autocommit=False, autoflush=False, bind=test_engine)
-    import app.db.session
-    app.db.session.engine = test_engine
-    app.db.session.SessionLocal = TestSessionLocal
+    connect_args = {"connect_timeout": 3, "options": "-c timezone=utc"} if "sqlite" not in norm_test else {}
+    try:
+        candidate_engine = create_engine(norm_test, connect_args=connect_args)
+        with candidate_engine.connect() as conn:
+            conn.execute(text("SELECT 1"))
+        test_engine = candidate_engine
+        TestSessionLocal = sessionmaker(autocommit=False, autoflush=False, bind=test_engine)
+        import app.db.session
+        app.db.session.engine = test_engine
+        app.db.session.SessionLocal = TestSessionLocal
+        DB_AVAILABLE = True
+    except Exception:
+        test_engine = None
+        TestSessionLocal = None
+        DB_AVAILABLE = False
 else:
     test_engine = None
     TestSessionLocal = None
-
-
-def check_db():
-    if not test_engine:
-        return False
-    try:
-        with test_engine.connect() as conn:
-            conn.execute(text("SELECT 1"))
-            return True
-    except Exception:
-        return False
-
-
-DB_AVAILABLE = check_db()
+    DB_AVAILABLE = False
 
 
 @pytest.fixture(scope="function", autouse=True)
 def override_fastapi_db():
-    if not TestSessionLocal:
+    if not TestSessionLocal or not DB_AVAILABLE:
         yield
         return
 

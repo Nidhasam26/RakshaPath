@@ -35,33 +35,49 @@ export const notificationService = {
       const res = await apiClient.get('/notifications')
       if (Array.isArray(res)) {
         const key = getUserNotificationsKey(userId)
-        const mapped = res.map((n) => ({
-          id: String(n.id),
-          type: n.notif_type || NOTIFICATION_TYPES.TRIP,
-          title: n.title,
-          message: n.message,
-          severity: n.data?.severity || 'Medium',
-          timestamp: n.created_at || new Date().toISOString(),
-          read: Boolean(n.is_read),
-          metadata: n.data || null,
-        }))
+        const mapped = res.map((n) => {
+          let parsedData = n.data || null
+          if (typeof parsedData === 'string') {
+            try {
+              parsedData = JSON.parse(parsedData)
+            } catch {
+              parsedData = { raw: n.data }
+            }
+          }
+          return {
+            id: String(n.id),
+            type: n.type || n.notif_type || NOTIFICATION_TYPES.TRIP,
+            title: n.title,
+            message: n.message,
+            severity: parsedData?.severity || (n.type === 'sos' ? 'Critical' : 'Medium'),
+            timestamp: n.created_at || new Date().toISOString(),
+            read: Boolean(n.is_read),
+            metadata: parsedData,
+          }
+        })
         storageService.set(key, mapped)
         if (typeof window !== 'undefined' && window.dispatchEvent) {
-          window.dispatchEvent(new CustomEvent('rakshapath:notifications_updated', { detail: { userId } }))
+          window.dispatchEvent(
+            new CustomEvent('rakshapath:notifications_updated', {
+              detail: { userId, fromRemoteSync: true },
+            })
+          )
         }
         return mapped
       }
     } catch (e) {
       console.warn('Unable to load live backend notifications:', e)
     }
-    return this.getNotifications(userId)
+    const key = getUserNotificationsKey(userId)
+    const list = storageService.get(key, [])
+    return Array.isArray(list) ? list : []
   },
 
   /**
    * Retrieves all notifications for the given user.
    */
-  getNotifications(userId) {
-    if (!USE_MOCK) {
+  getNotifications(userId, { skipRemoteSync = false } = {}) {
+    if (!USE_MOCK && !skipRemoteSync) {
       // Trigger background sync
       this.fetchRemoteNotifications(userId).catch(() => { })
     }
@@ -189,7 +205,7 @@ export const notificationService = {
     storageService.set(key, updated)
 
     if (!USE_MOCK) {
-      apiClient.put(`/notifications/${notifId}/read`).catch(() => { })
+      apiClient.patch(`/notifications/${notifId}/read`).catch(() => { })
     }
 
     if (typeof window !== 'undefined' && window.dispatchEvent) {
@@ -208,7 +224,7 @@ export const notificationService = {
     storageService.set(key, updated)
 
     if (!USE_MOCK) {
-      apiClient.put('/notifications/read-all').catch(() => { })
+      apiClient.post('/notifications/mark-all-read').catch(() => { })
     }
 
     if (typeof window !== 'undefined' && window.dispatchEvent) {

@@ -133,7 +133,114 @@ def test_nearby_places_service_down_handling():
     client = TestClient(app)
 
     with patch("requests.post", side_effect=requests.exceptions.ConnectTimeout("Overpass timeout")):
-        res = client.get("/places/nearby?lat=12.9716&lng=77.5946&type=pharmacy")
-        assert res.status_code == 503
-        data = res.json()
-        assert "temporarily unavailable" in data["detail"]
+        with patch("requests.get", side_effect=requests.exceptions.ConnectTimeout("Nominatim timeout")):
+            res = client.get("/places/nearby?lat=12.9716&lng=77.5946&type=pharmacy")
+            assert res.status_code == 503
+            data = res.json()
+            assert "temporarily unavailable" in data["detail"]
+
+
+def test_nearby_places_overpass_mirror_failover(mock_overpass_response):
+    """Verifies that if the first Overpass mirror returns 502, it fails over to the next mirror."""
+    client = TestClient(app)
+
+    resp_502 = requests.Response()
+    resp_502.status_code = 502
+    resp_502._content = b"Gateway Timeout / Capacity"
+
+    resp_200 = requests.Response()
+    resp_200.status_code = 200
+    resp_200._content = b""
+
+    with patch.object(resp_200, "json", return_value=mock_overpass_response):
+        with patch("requests.post", side_effect=[resp_502, resp_200]) as mock_post:
+            res = client.get("/places/nearby?lat=12.9716&lng=77.5946&type=hospital&radius=3000")
+            assert res.status_code == 200
+            data = res.json()
+            assert data["count"] == 3
+            assert data["cached"] is False
+            assert mock_post.call_count == 2
+
+
+def test_nearby_places_nominatim_fallback():
+    """Verifies that if all Overpass mirrors fail, it safely fails over to OpenStreetMap Nominatim POI search."""
+    client = TestClient(app)
+
+    mock_nominatim_response = [
+        {
+            "place_id": 12345,
+            "osm_type": "way",
+            "osm_id": 134024870,
+            "lat": "13.3339920",
+            "lon": "74.7421626",
+            "name": "Ajjarkaadu Government Hospital",
+            "display_name": "Ajjarkaadu Government Hospital, Udupi",
+            "address": {
+                "amenity": "Ajjarkaadu Government Hospital",
+                "road": "Nairkere Road",
+                "city": "Udupi",
+            },
+            "extratags": {
+                "opening_hours": "24/7",
+                "phone": "+918202520555",
+            },
+        }
+    ]
+
+    resp_nominatim = requests.Response()
+    resp_nominatim.status_code = 200
+    resp_nominatim._content = b""
+
+    with patch("requests.post", side_effect=requests.exceptions.ConnectTimeout("Overpass timeout")):
+        with patch.object(resp_nominatim, "json", return_value=mock_nominatim_response):
+            with patch("requests.get", return_value=resp_nominatim):
+                res = client.get("/places/nearby?lat=13.3408&lng=74.7421&type=hospital&radius=3000")
+                assert res.status_code == 200
+                data = res.json()
+                assert data["count"] == 1
+                assert data["source"] == "openstreetmap_nominatim"
+                assert data["cached"] is False
+                assert data["is_stale"] is False
+                place = data["places"][0]
+                assert place["name"] == "Ajjarkaadu Government Hospital"
+                assert place["is_open"] is True
+                assert place["phone"] == "+918202520555"
+
+
+def test_nearby_places_stale_cache_fallback():
+    """Verifies that if all external map providers fail, stale cached data is returned with is_stale=True."""
+    client = TestClient(app)
+
+    # Seed stale cache entry
+    cache_key = "nearby:pharmacy:12.972:77.595:3000"
+    places_service._memory_cache[cache_key] = {
+        "expires_at": 100.0,  # Expired in past
+        "stale_until": 9999999999.0,  # Retained for emergency
+        "data": {
+            "source": "openstreetmap_overpass",
+            "places": [
+                {
+                    "id": "osm-node-9999",
+                    "name": "Stale Cached Pharmacy",
+                    "type": "pharmacy",
+                    "lat": 12.972,
+                    "lng": 77.595,
+                    "distance_meters": 50.0,
+                    "address": "MG Road",
+                    "phone": None,
+                    "opening_hours": None,
+                    "is_open": None,
+                }
+            ],
+        },
+    }
+
+    with patch("requests.post", side_effect=requests.exceptions.ConnectTimeout("Overpass timeout")):
+        with patch("requests.get", side_effect=requests.exceptions.ConnectTimeout("Nominatim timeout")):
+            res = client.get("/places/nearby?lat=12.9716&lng=77.5946&type=pharmacy&radius=3000")
+            assert res.status_code == 200
+            data = res.json()
+            assert data["count"] == 1
+            assert data["cached"] is True
+            assert data["is_stale"] is True
+            assert data["places"][0]["name"] == "Stale Cached Pharmacy"
